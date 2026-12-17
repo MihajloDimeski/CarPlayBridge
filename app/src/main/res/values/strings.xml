@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CarPlay Bridge</string>
+    <string name="accessibility_service_label">CarPlay Bridge Touch Injector</string>
+    <string name="accessibility_service_description">Injects touch gestures received from the 7090P wireless CarPlay head unit HID channel onto the Android display.</string>
+    <string name="btn_start_bridge">Start Bridge</string>
+    <string name="btn_stop_bridge">Stop Bridge</string>
+    <string name="btn_request_permissions">Grant Permissions</string>
+    <string name="btn_clear_log">Clear</string>
+    <string name="btn_copy_log">Copy</string>
+    <string name="notification_channel_name">CarPlay Bridge Session</string>
+    <string name="notification_channel_desc">Keeps Bluetooth iAP2, Wi-Fi SoftAP, RTSP control, and H.264 video projection active.</string>
+</resources>
