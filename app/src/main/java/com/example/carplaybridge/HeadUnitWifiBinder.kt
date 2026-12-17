@@ -35,6 +35,7 @@ class HeadUnitWifiBinder(
     companion object {
         private const val LOG_TAG = "WiFi"
         const val DEFAULT_GATEWAY_IP = "192.168.43.1"
+        const val SOFTAP_SUBNET_PREFIX = "192.168.43."
         const val CARPLAY_SSID_PREFIX = "carplaywifi_"
 
         fun createLoopbackNetwork(): BoundHeadUnitNetwork = BoundHeadUnitNetwork(
@@ -56,7 +57,55 @@ class HeadUnitWifiBinder(
         private set
 
     /**
-     * Requests a local-only Wi-Fi connection to the 7090P SoftAP using WifiNetworkSpecifier.
+     * Checks if Android is already associated with the 7090P SoftAP (192.168.43.0/24 on TRANSPORT_WIFI)
+     * so we can bind sockets directly to that Network without triggering a WifiNetworkSpecifier prompt
+     * or leaking packets onto cellular (ccmni0).
+     */
+    @Suppress("DEPRECATION")
+    fun findExistingSoftApNetwork(): BoundHeadUnitNetwork? {
+        val networks = runCatching { connectivityManager.allNetworks }.getOrNull().orEmpty()
+        for (net in networks) {
+            val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+            val linkProps = connectivityManager.getLinkProperties(net) ?: continue
+
+            val ipv4Addrs = linkProps.linkAddresses
+                .map { it.address }
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+
+            val gateways = linkProps.routes
+                .mapNotNull { it.gateway }
+                .filterIsInstance<Inet4Address>()
+                .filter { !it.isAnyLocalAddress }
+                .mapNotNull { it.hostAddress }
+
+            val localIp = ipv4Addrs.firstOrNull { it.startsWith(SOFTAP_SUBNET_PREFIX) }
+            val gatewayIp = gateways.firstOrNull { it.startsWith(SOFTAP_SUBNET_PREFIX) }
+                ?: if (localIp != null) DEFAULT_GATEWAY_IP else null
+
+            if (localIp != null || gatewayIp != null) {
+                activeNetwork = net
+                val resolvedGateway = gatewayIp ?: DEFAULT_GATEWAY_IP
+                BridgeLog.i(
+                    LOG_TAG,
+                    "Reusing already-connected SoftAP Wi-Fi network: netId=$net iface=${linkProps.interfaceName} localIp=$localIp gateway=$resolvedGateway (cellular preserved)"
+                )
+                return BoundHeadUnitNetwork(
+                    network = net,
+                    socketFactory = net.socketFactory,
+                    gatewayIp = resolvedGateway,
+                    localIp = localIp,
+                    interfaceName = linkProps.interfaceName
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * Binds to an already-connected 7090P SoftAP Wi-Fi network if present, otherwise requests
+     * a local-only Wi-Fi connection using WifiNetworkSpecifier.
      * Crucially, this does NOT bind the whole process to Wi-Fi, so cellular mobile data remains
      * active while all sockets created via [BoundHeadUnitNetwork.socketFactory] route strictly
      * over the head unit Wi-Fi interface.
@@ -68,6 +117,10 @@ class HeadUnitWifiBinder(
         timeoutMs: Long = 30_000L
     ): BoundHeadUnitNetwork = withContext(Dispatchers.IO) {
         release()
+
+        findExistingSoftApNetwork()?.let { existing ->
+            return@withContext existing
+        }
 
         val specifierBuilder = WifiNetworkSpecifier.Builder()
         if (!ssid.isNullOrBlank()) {

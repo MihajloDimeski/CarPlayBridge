@@ -95,6 +95,26 @@ class MainActivity : AppCompatActivity() {
         if (!autoStart) return
         val useDashboard = launchIntent.getBooleanExtra("use_dashboard", true)
         binding.cbDashboardMode.isChecked = useDashboard
+        if (launchIntent.hasExtra("skip_bt")) {
+            binding.cbSkipBt.isChecked = launchIntent.getBooleanExtra("skip_bt", false)
+        }
+        if (launchIntent.hasExtra("iap2_server_only")) {
+            binding.cbIap2ServerMode.isChecked = launchIntent.getBooleanExtra("iap2_server_only", false)
+        }
+        if (launchIntent.hasExtra("use_airplay_framing")) {
+            binding.cbAirPlayFraming.isChecked = launchIntent.getBooleanExtra("use_airplay_framing", true)
+        }
+        val useMfiEnc = launchIntent.getBooleanExtra("use_mfi_enc", false)
+        val useZeroKeyAes = launchIntent.getBooleanExtra("use_zero_key_aes", true)
+        val configFlags = if (launchIntent.hasExtra("config_flags")) {
+            launchIntent.getIntExtra("config_flags", 0x04)
+        } else {
+            null
+        }
+        val frameFlags = launchIntent.getIntExtra("frame_flags", 0x00)
+        val delayVideoSec = launchIntent.getIntExtra("delay_video_sec", 0)
+        val framingMode = launchIntent.getStringExtra("framing_mode")
+        val useZeroTs = launchIntent.getBooleanExtra("use_zero_ts", false)
         val ssid = launchIntent.getStringExtra("ssid_override")
         val pass = launchIntent.getStringExtra("pass_override")
         if (!ssid.isNullOrBlank()) binding.etSsidOverride.setText(ssid)
@@ -106,12 +126,19 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (useDashboard) {
-            BridgeLog.i("UI", "autostart_bridge active -> launching BridgeForegroundService (dashboard mode)")
+            BridgeLog.i("UI", "autostart_bridge active -> launching BridgeForegroundService (dashboard mode, mfiEnc=$useMfiEnc, zeroKeyAes=$useZeroKeyAes, framing=${framingMode ?: "default"}, zeroTs=$useZeroTs, cfgFlags=$configFlags, frmFlags=$frameFlags)")
             launchBridgeService(
                 resultCode = Activity.RESULT_CANCELED,
                 projectionData = null,
                 useDashboard = true,
-                localSelfTest = false
+                localSelfTest = false,
+                useMfiEncryption = useMfiEnc,
+                useZeroKeyAes = useZeroKeyAes,
+                configFlags = configFlags,
+                frameFlags = frameFlags,
+                delayVideoSec = delayVideoSec,
+                framingMode = framingMode,
+                useZeroTs = useZeroTs
             )
         }
     }
@@ -187,7 +214,14 @@ class MainActivity : AppCompatActivity() {
         resultCode: Int,
         projectionData: Intent?,
         useDashboard: Boolean,
-        localSelfTest: Boolean = false
+        localSelfTest: Boolean = false,
+        useMfiEncryption: Boolean = false,
+        useZeroKeyAes: Boolean = true,
+        configFlags: Int? = null,
+        frameFlags: Int = 0x00,
+        delayVideoSec: Int = 0,
+        framingMode: String? = null,
+        useZeroTs: Boolean = false
     ) {
         val intent = Intent(this, BridgeForegroundService::class.java).apply {
             action = BridgeForegroundService.ACTION_START
@@ -197,7 +231,16 @@ class MainActivity : AppCompatActivity() {
             }
             putExtra(BridgeForegroundService.EXTRA_USE_DASHBOARD, useDashboard)
             putExtra(BridgeForegroundService.EXTRA_USE_AIRPLAY_FRAMING, binding.cbAirPlayFraming.isChecked)
+            putExtra(BridgeForegroundService.EXTRA_USE_MFI_ENCRYPTION, useMfiEncryption)
+            putExtra(BridgeForegroundService.EXTRA_USE_ZERO_KEY_AES, useZeroKeyAes)
+            if (configFlags != null) putExtra(BridgeForegroundService.EXTRA_CONFIG_FLAGS, configFlags)
+            putExtra(BridgeForegroundService.EXTRA_FRAME_FLAGS, frameFlags)
+            putExtra(BridgeForegroundService.EXTRA_DELAY_VIDEO_SEC, delayVideoSec)
+            if (framingMode != null) putExtra(BridgeForegroundService.EXTRA_FRAMING_MODE, framingMode)
+            putExtra(BridgeForegroundService.EXTRA_USE_ZERO_TS, useZeroTs)
             putExtra(BridgeForegroundService.EXTRA_LOCAL_SELFTEST, localSelfTest)
+            putExtra(BridgeForegroundService.EXTRA_SKIP_BT_IAP2, binding.cbSkipBt.isChecked)
+            putExtra(BridgeForegroundService.EXTRA_IAP2_SERVER_ONLY, binding.cbIap2ServerMode.isChecked)
             putExtra(BridgeForegroundService.EXTRA_SSID_OVERRIDE, binding.etSsidOverride.text?.toString().orEmpty())
             putExtra(BridgeForegroundService.EXTRA_PASS_OVERRIDE, binding.etPassOverride.text?.toString().orEmpty())
         }

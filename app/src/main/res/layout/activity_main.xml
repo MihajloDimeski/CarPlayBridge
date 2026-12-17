@@ -193,7 +193,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:checked="false"
+                android:checked="true"
                 android:text="AirPlay 128B+AVCC header (off = Annex-B)"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
@@ -208,6 +208,25 @@
                 android:text="Self-Test"
                 android:textSize="11sp" />
         </LinearLayout>
+
+        <!-- Direct Wi-Fi (Skip BT iAP2) & iPhone CAFE Server Toggles -->
+        <CheckBox
+            android:id="@+id/cbIap2ServerMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="false"
+            android:text="iPhone iAP2 Server Mode (Advertise CAFE &amp; wait 90s for 7090P)"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp" />
+
+        <CheckBox
+            android:id="@+id/cbSkipBt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="false"
+            android:text="Direct Wi-Fi (Skip BT iAP2 — use when already on carplaywifi_* or AA holds BT ch1)"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp" />
 
         <!-- Optional Manual Wi-Fi Override (leave blank to use iAP2 bootstrap) -->
         <LinearLayout

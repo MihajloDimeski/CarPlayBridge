@@ -33,6 +33,14 @@ object TouchEventBridge {
     @Volatile
     private var activeService: TouchAccessibilityService? = null
 
+    @Volatile
+    private var dashboardTouchHandler: ((CarPlayTouchEvent) -> Boolean)? = null
+
+    fun setDashboardTouchHandler(handler: ((CarPlayTouchEvent) -> Boolean)?) {
+        dashboardTouchHandler = handler
+        BridgeLog.i("Touch", "Dashboard direct touch handler ${if (handler != null) "ATTACHED" else "DETACHED"}")
+    }
+
     fun attach(service: TouchAccessibilityService) {
         activeService = service
         _serviceActive.value = true
@@ -48,6 +56,10 @@ object TouchEventBridge {
     }
 
     fun dispatchCarPlayTouch(event: CarPlayTouchEvent): Boolean {
+        // Prefer direct native MotionEvent dispatch when the 1152x432 CarDashboardPresentation is active
+        dashboardTouchHandler?.let { handler ->
+            if (handler.invoke(event)) return true
+        }
         val svc = activeService
         if (svc == null) {
             BridgeLog.d("Touch", "Ignoring touch ${event.action}(${event.x}, ${event.y}): AccessibilityService inactive")

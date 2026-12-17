@@ -23,10 +23,14 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 enum class VideoFramingMode {
     ANNEX_B_RAW,
-    AIRPLAY_128B_AVCC
+    AIRPLAY_128B_AVCC,
+    AIRPLAY_128B_ANNEXB
 }
 
 class VideoStreamEncoder(
@@ -60,13 +64,40 @@ class VideoStreamEncoder(
      * attaches a VirtualDisplay (from MediaProjection or built-in CarDashboardPresentation),
      * and streams SPS/PPS and Annex-B H.264 NAL units to [outputStream] until stopped or cancelled.
      */
+    private var streamCipher: Cipher? = null
+    private var useZeroTimestamp: Boolean = false
+    private var configFlagsByte: Int = 0x04
+    private var frameFlagsByte: Int = 0x00
+    private var loggedFirstFrameHex: Boolean = false
+
     suspend fun startAndStream(
         outputStream: OutputStream,
         mediaProjection: MediaProjection?,
         useCarDashboardPresentation: Boolean,
-        framingMode: VideoFramingMode = VideoFramingMode.ANNEX_B_RAW
+        framingMode: VideoFramingMode = VideoFramingMode.AIRPLAY_128B_AVCC,
+        streamAesKey: ByteArray? = null,
+        streamAesIv: ByteArray? = null,
+        zeroTimestamp: Boolean = false,
+        configFlags: Int? = null,
+        frameFlags: Int = 0x00
     ) = withContext(Dispatchers.IO) {
         stopInternal()
+        useZeroTimestamp = zeroTimestamp
+        frameFlagsByte = frameFlags
+        loggedFirstFrameHex = false
+        streamCipher = if (streamAesKey != null && streamAesIv != null) {
+            Cipher.getInstance("AES/CTR/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, SecretKeySpec(streamAesKey, "AES"), IvParameterSpec(streamAesIv))
+            }.also {
+                BridgeLog.i(
+                    LOG_TAG,
+                    "VideoStreamEncoder AES-128-CTR stream encryption ENABLED (key=${streamAesKey.toHexString(0, 4)}.. iv=${streamAesIv.toHexString(0, 4)}..)"
+                )
+            }
+        } else {
+            null
+        }
+        configFlagsByte = configFlags ?: if (streamCipher != null) 0x04 else 0x00
 
         val codec = createAvcEncoder()
         mediaCodec = codec
@@ -140,6 +171,7 @@ class VideoStreamEncoder(
         var bytesWindow = 0L
         var totalFrames = 0L
         var windowStartMs = System.currentTimeMillis()
+        var avccConfigSent = false
 
         try {
             while (running && currentCoroutineContext().isActive) {
@@ -154,8 +186,17 @@ class VideoStreamEncoder(
                         extractCsdFromFormat(outFormat)?.let { csd ->
                             cachedSpsPps = csd
                             BridgeLog.i(LOG_TAG, "Cached SPS/PPS from MediaFormat (${csd.size} B): ${csd.toHexString()}")
-                            outputStream.write(csd)
-                            outputStream.flush()
+                            if (framingMode == VideoFramingMode.ANNEX_B_RAW || !avccConfigSent) {
+                                bytesWindow += writePacket(
+                                    outputStream = outputStream,
+                                    annexB = csd,
+                                    isConfig = true,
+                                    presentationUs = 0L,
+                                    framingMode = framingMode
+                                )
+                                avccConfigSent = true
+                                BridgeLog.i(LOG_TAG, "Sent initial codec config (avccConfigSent=$avccConfigSent, framing=${framingMode.name})")
+                            }
                         }
                     }
                     outIndex >= 0 -> {
@@ -172,19 +213,31 @@ class VideoStreamEncoder(
 
                             if (isConfig) {
                                 cachedSpsPps = annexB
-                                BridgeLog.i(LOG_TAG, "TX SPS/PPS codec config (${annexB.size} B): ${annexB.toHexString()}")
-                                writePacket(outputStream, annexB, isConfig = true, presentationUs = bufferInfo.presentationTimeUs, framingMode = framingMode)
+                                if (framingMode == VideoFramingMode.ANNEX_B_RAW || !avccConfigSent) {
+                                    BridgeLog.i(LOG_TAG, "TX SPS/PPS codec config (${annexB.size} B): ${annexB.toHexString()}")
+                                    writePacket(outputStream, annexB, isConfig = true, presentationUs = bufferInfo.presentationTimeUs, framingMode = framingMode)
+                                    avccConfigSent = true
+                                } else {
+                                    BridgeLog.d(LOG_TAG, "Skipping duplicate BUFFER_FLAG_CODEC_CONFIG in AIRPLAY_128B_AVCC mode")
+                                }
                             } else {
-                                if (isKeyFrame) {
+                                if (isKeyFrame && framingMode == VideoFramingMode.ANNEX_B_RAW) {
                                     val spsPps = cachedSpsPps
                                     if (spsPps != null && !startsWithSps(annexB)) {
                                         bytesWindow += writePacket(outputStream, spsPps, isConfig = true, presentationUs = bufferInfo.presentationTimeUs, framingMode = framingMode)
                                     }
                                 }
-                                bytesWindow += writePacket(outputStream, annexB, isConfig = false, presentationUs = bufferInfo.presentationTimeUs, framingMode = framingMode)
+                                val sentBytes = writePacket(outputStream, annexB, isConfig = false, presentationUs = bufferInfo.presentationTimeUs, framingMode = framingMode)
+                                bytesWindow += sentBytes
 
                                 totalFrames++
                                 frameCountWindow++
+                                if (totalFrames <= 3L) {
+                                    BridgeLog.i(
+                                        LOG_TAG,
+                                        "TX video frame #$totalFrames (${sentBytes} B, key=$isKeyFrame, framing=${framingMode.name})"
+                                    )
+                                }
                             }
                         }
                         codec.releaseOutputBuffer(outIndex, false)
@@ -208,9 +261,19 @@ class VideoStreamEncoder(
                     }
                 }
             }
+        } catch (e: IllegalStateException) {
+            if (!running || !currentCoroutineContext().isActive) {
+                BridgeLog.d(LOG_TAG, "Video encoder stopped cleanly during dequeue: ${e.message}")
+            } else {
+                throw e
+            }
         } catch (e: IOException) {
-            BridgeLog.w(LOG_TAG, "Video stream socket write interrupted: ${e.message}")
-            throw e
+            if (!running || !currentCoroutineContext().isActive) {
+                BridgeLog.d(LOG_TAG, "Video stream write closed during shutdown: ${e.message}")
+            } else {
+                BridgeLog.w(LOG_TAG, "Video stream socket write interrupted: ${e.message}")
+                throw e
+            }
         } finally {
             stopInternal()
         }
@@ -322,18 +385,60 @@ class VideoStreamEncoder(
             return annexB.size
         }
 
-        // AIRPLAY_128B_AVCC: 128-byte AirPlay mirror header + AVCC payload
-        val payload = if (isConfig) {
-            buildAvccConfigRecord(annexB) ?: annexBToAvccLengthPrefixed(annexB)
+        // AIRPLAY_128B_AVCC or AIRPLAY_128B_ANNEXB: 128-byte AirPlay/CarPlay header + payload
+        val rawPayload = if (framingMode == VideoFramingMode.AIRPLAY_128B_ANNEXB) {
+            annexB
+        } else if (isConfig) {
+            buildAvccConfigRecord(annexB) ?: annexBToAvccLengthPrefixed(annexB, stripParameterSets = false)
         } else {
-            annexBToAvccLengthPrefixed(annexB)
+            annexBToAvccLengthPrefixed(annexB, stripParameterSets = true)
         }
+        if (rawPayload.isEmpty()) return 0
+
+        val payload = if (!isConfig && streamCipher != null) {
+            streamCipher!!.update(rawPayload) ?: rawPayload
+        } else {
+            rawPayload
+        }
+
         val header = ByteArray(128)
         val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-        bb.putInt(payload.size)                   // payloadSize (LE32)
-        bb.putShort(if (isConfig) 1 else 0)       // payloadType: 0=video frame, 1=SPS/PPS AVCC
-        bb.putShort(0)                            // flags
-        bb.putLong(presentationUs * 1000L)        // timestamp (ns)
+        val timestampVal = if (isConfig || useZeroTimestamp) {
+            0L
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val ntpSec = (nowMs / 1000L) + 2208988800L
+            val ntpFrac = ((nowMs % 1000L) * 0x1_0000_0000L) / 1000L
+            (ntpSec shl 32) or (ntpFrac and 0xFFFF_FFFFL)
+        }
+
+        // 128B AirPlay/CarPlay screen header:
+        // [0..3]  bodySize (u32 LE)
+        // [4]     opcode (0=VideoFrame, 1=VideoConfig/avcC, 2=KeepAlive)
+        // [5..7]  small_param[0..2] (small_param[1] at offset 6 = ScreenFlag: 0x04=Encrypted)
+        // [8..15] params[0] (0 for VideoConfig; NTP64 PTS for VideoFrame)
+        // [16..23] params[1] (width f32 LE, height f32 LE for VideoConfig)
+        bb.putInt(0, payload.size)
+        header[4] = if (isConfig) 1 else 0
+        header[5] = 0
+        header[6] = (if (isConfig) configFlagsByte else frameFlagsByte).toByte()
+        header[7] = 0
+        bb.putLong(8, timestampVal)
+        if (isConfig) {
+            bb.putFloat(16, VIDEO_WIDTH.toFloat())    // params[1] low: canvas width (f32 LE)
+            bb.putFloat(20, VIDEO_HEIGHT.toFloat())   // params[1] high: canvas height (f32 LE)
+            BridgeLog.d(
+                LOG_TAG,
+                "AIRPLAY_128B_AVCC avcC (${payload.size} B, flags=0x${configFlagsByte.toString(16)}): hdr[0..24]=${header.toHexString(0, 24)} payload=${payload.toHexString()}"
+            )
+        } else if (!loggedFirstFrameHex) {
+            loggedFirstFrameHex = true
+            val preview = payload.size.coerceAtMost(24)
+            BridgeLog.d(
+                LOG_TAG,
+                "AIRPLAY_128B_AVCC frame#1 (${payload.size} B, enc=${streamCipher != null}, flags=0x${frameFlagsByte.toString(16)}): hdr[0..16]=${header.toHexString(0, 16)} payload[0..$preview]=${payload.toHexString(0, preview)}"
+            )
+        }
         outputStream.write(header)
         outputStream.write(payload)
         outputStream.flush()
@@ -368,10 +473,13 @@ class VideoStreamEncoder(
         return nals
     }
 
-    private fun annexBToAvccLengthPrefixed(annexB: ByteArray): ByteArray {
+    private fun annexBToAvccLengthPrefixed(annexB: ByteArray, stripParameterSets: Boolean = false): ByteArray {
         val nals = splitAnnexBNals(annexB)
         val out = ByteArrayOutputStream(annexB.size + 8)
         for (nal in nals) {
+            if (nal.isEmpty()) continue
+            val nalType = nal[0].toInt() and 0x1F
+            if (stripParameterSets && (nalType == 7 || nalType == 8)) continue
             val len = nal.size
             out.write((len ushr 24) and 0xFF)
             out.write((len ushr 16) and 0xFF)
