@@ -830,7 +830,7 @@ class Iap2BluetoothClient(
                 (payload[offset + 5].toInt() and 0xFF)
 
             if (msgLen < 6 || offset + msgLen > payload.size) {
-                BridgeLog.w(LOG_TAG, "Truncated iAP2 control msgId=0x%04X len=$msgLen avail=${payload.size - offset}".format(msgId))
+                BridgeLog.w(LOG_TAG, "Truncated iAP2 control msgId=${"0x%04X".format(msgId)} len=$msgLen avail=${payload.size - offset}")
                 break
             }
 
@@ -838,7 +838,7 @@ class Iap2BluetoothClient(
             val params = parseTlvParameters(paramBytes)
             BridgeLog.i(
                 LOG_TAG,
-                "Control RX ${controlMessageName(msgId)} (0x%04X) params=${params.size}".format(msgId)
+                "Control RX ${controlMessageName(msgId)} (${"0x%04X".format(msgId)}) params=${params.size}"
             )
             params.forEach { (id, value) ->
                 val hexPreview = if (value.size > 64) {
@@ -848,7 +848,7 @@ class Iap2BluetoothClient(
                 }
                 BridgeLog.i(
                     LOG_TAG,
-                    "  TLV id=0x%04X len=${value.size} hex=$hexPreview ascii='${value.toPrintableAscii(0, value.size.coerceAtMost(80))}'".format(id)
+                    "  TLV id=${"0x%04X".format(id)} len=${value.size} hex=$hexPreview ascii='${value.toPrintableAscii(0, value.size.coerceAtMost(80))}'"
                 )
             }
 

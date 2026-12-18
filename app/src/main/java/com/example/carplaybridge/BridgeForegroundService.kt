@@ -40,6 +40,8 @@ class BridgeForegroundService : Service() {
         const val EXTRA_USE_DASHBOARD = "extra_use_dashboard"
         const val EXTRA_USE_AIRPLAY_FRAMING = "extra_use_airplay_framing"
         const val EXTRA_USE_MFI_ENCRYPTION = "extra_use_mfi_encryption"
+        const val EXTRA_ENABLE_AUDIO = "extra_enable_audio"
+        const val EXTRA_AUDIO_CIPHER = "extra_audio_cipher"
         const val EXTRA_USE_ZERO_KEY_AES = "extra_use_zero_key_aes"
         const val EXTRA_CONFIG_FLAGS = "extra_config_flags"
         const val EXTRA_FRAME_FLAGS = "extra_frame_flags"
@@ -62,6 +64,7 @@ class BridgeForegroundService : Service() {
     private var rtspSession: CarPlayRtspSession? = null
     private var videoSocket: Socket? = null
     private var videoEncoder: VideoStreamEncoder? = null
+    private var audioStreamer: CarPlayAudioStreamer? = null
     private var mediaProjection: MediaProjection? = null
     private var mockServer: LocalMockAirPlayServer? = null
 
@@ -92,6 +95,8 @@ class BridgeForegroundService : Service() {
                 val useDashboard = intent.getBooleanExtra(EXTRA_USE_DASHBOARD, false)
                 val useAirPlayFraming = intent.getBooleanExtra(EXTRA_USE_AIRPLAY_FRAMING, true)
                 val useMfiEncryption = intent.getBooleanExtra(EXTRA_USE_MFI_ENCRYPTION, false)
+                val enableAudio = intent.getBooleanExtra(EXTRA_ENABLE_AUDIO, true)
+                val audioCipher = intent.getStringExtra(EXTRA_AUDIO_CIPHER) ?: "none"
                 val useZeroKeyAes = intent.getBooleanExtra(EXTRA_USE_ZERO_KEY_AES, true)
                 val configFlags = if (intent.hasExtra(EXTRA_CONFIG_FLAGS)) {
                     intent.getIntExtra(EXTRA_CONFIG_FLAGS, 0x04)
@@ -114,7 +119,7 @@ class BridgeForegroundService : Service() {
                 val ssidOverride = intent.getStringExtra(EXTRA_SSID_OVERRIDE)?.trim()?.takeIf { it.isNotEmpty() }
                 val passOverride = intent.getStringExtra(EXTRA_PASS_OVERRIDE)?.trim()?.takeIf { it.isNotEmpty() }
 
-                val hasProjectionGrant = !useDashboard && resultCode == Activity.RESULT_OK && projectionData != null
+                val hasProjectionGrant = resultCode == Activity.RESULT_OK && projectionData != null
                 startForegroundWithTypes(
                     statusText = if (localSelfTest) "Running Local Loopback Self-Test..." else "Starting CarPlay Bridge pipeline...",
                     includeMediaProjection = hasProjectionGrant
@@ -126,6 +131,8 @@ class BridgeForegroundService : Service() {
                     useDashboard = useDashboard || localSelfTest,
                     framingMode = resolvedFraming,
                     useMfiEncryption = useMfiEncryption,
+                    enableAudio = enableAudio,
+                    audioCipher = audioCipher,
                     useZeroKeyAes = useZeroKeyAes,
                     configFlags = configFlags,
                     frameFlags = frameFlags,
@@ -156,6 +163,8 @@ class BridgeForegroundService : Service() {
         useDashboard: Boolean,
         framingMode: VideoFramingMode,
         useMfiEncryption: Boolean,
+        enableAudio: Boolean,
+        audioCipher: String,
         useZeroKeyAes: Boolean,
         configFlags: Int?,
         frameFlags: Int,
@@ -170,7 +179,7 @@ class BridgeForegroundService : Service() {
         stopBridgePipeline()
         val myGeneration = sessionGeneration.incrementAndGet()
 
-        if (!useDashboard && resultCode == Activity.RESULT_OK && projectionData != null) {
+        if (resultCode == Activity.RESULT_OK && projectionData != null) {
             val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = mpManager.getMediaProjection(resultCode, projectionData)
             projection?.registerCallback(object : MediaProjection.Callback() {
@@ -283,7 +292,8 @@ class BridgeForegroundService : Service() {
                     }
 
                     val targetSsid = credentials?.ssid ?: ssidOverride
-                    val targetPass = credentials?.passphrase ?: passOverride
+                    // 7090P SoftAP always uses WPA2 passphrase "12345678" if not overridden
+                    val targetPass = credentials?.passphrase ?: passOverride ?: if (skipBtIap2) "12345678" else null
                     val targetBssid = credentials?.bssid
 
                     if (targetPass.isNullOrBlank() && binder.findExistingSoftApNetwork() == null) {
@@ -314,8 +324,10 @@ class BridgeForegroundService : Service() {
                             }
                             updateNotification("Wi-Fi: Binding to ${targetSsid ?: "carplaywifi_*"}...")
 
+                            // The 7090P re-rolls its carplaywifi_XXXX name after any dropped session,
+                            // so retries must match by prefix instead of the stale exact SSID.
                             val currentBound = binder.bindToHeadUnitWifi(
-                                ssid = targetSsid,
+                                ssid = if (attempt == 1) targetSsid else null,
                                 passphrase = targetPass,
                                 bssid = targetBssid
                             )
@@ -349,7 +361,8 @@ class BridgeForegroundService : Service() {
                                 hostIp = currentBound.gatewayIp,
                                 preferredPort = preferredRtspPort,
                                 useMfiEncryption = useMfiEncryption,
-                                useZeroKeyAes = useZeroKeyAes
+                                useZeroKeyAes = useZeroKeyAes,
+                                enableAudioStream = enableAudio
                             )
 
                             BridgeStateBus.update {
@@ -365,6 +378,22 @@ class BridgeForegroundService : Service() {
                             if (delayVideoSec > 0) {
                                 BridgeLog.i(LOG_TAG, "Diagnostic delay_video_sec=$delayVideoSec: holding before opening video dataPort...")
                                 kotlinx.coroutines.delay(delayVideoSec * 1000L)
+                            }
+
+                            // Step 3b: Start CarPlay Main Audio UDP RTP streamer (type=100) to 7090P speakers
+                            negotiated.audioDataPort?.takeIf { it in 1..65535 }?.let { audioPort ->
+                                val streamer = CarPlayAudioStreamer(this@BridgeForegroundService, currentBound)
+                                audioStreamer = streamer
+                                val useRawAudioKey = audioCipher.startsWith("raw_")
+                                streamer.start(
+                                    scope = serviceScope,
+                                    hostIp = negotiated.host,
+                                    audioDataPort = audioPort,
+                                    mediaProjection = mediaProjection,
+                                    aesKey = if (useRawAudioKey) negotiated.rawAesKey else negotiated.audioAesKey,
+                                    aesIv = if (useRawAudioKey) negotiated.rawAesIv else negotiated.audioAesIv,
+                                    mode = audioCipher
+                                )
                             }
 
                             // Step 4: Open negotiated TCP video socket + start 1152x432 H.264 Baseline streaming
@@ -403,10 +432,12 @@ class BridgeForegroundService : Service() {
                                     LOG_TAG,
                                     "First-connect Wi-Fi bounce detected (${ioEx.message}) after ${elapsed}ms; auto-reconnecting to '$targetSsid'..."
                                 )
+                                runCatching { audioStreamer?.close() }
                                 runCatching { videoEncoder?.close() }
                                 runCatching { videoSocket?.close() }
                                 runCatching { rtspSession?.close() }
                                 runCatching { wifiBinder?.release() }
+                                audioStreamer = null
                                 videoEncoder = null
                                 videoSocket = null
                                 rtspSession = null
@@ -523,6 +554,8 @@ class BridgeForegroundService : Service() {
     }
 
     private fun cleanupResources() {
+        runCatching { audioStreamer?.close() }
+        audioStreamer = null
         runCatching { videoEncoder?.close() }
         videoEncoder = null
         runCatching { videoSocket?.close() }

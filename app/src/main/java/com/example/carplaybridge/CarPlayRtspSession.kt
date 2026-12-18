@@ -38,6 +38,12 @@ data class CarPlayNegotiatedSession(
     val host: String,
     val controlPort: Int,
     val videoDataPort: Int,
+    val audioDataPort: Int? = null,
+    val audioControlPort: Int? = null,
+    val audioAesKey: ByteArray? = null,
+    val audioAesIv: ByteArray? = null,
+    val rawAesKey: ByteArray? = null,
+    val rawAesIv: ByteArray? = null,
     val eventPort: Int?,
     val hidPort: Int?,
     val width: Int = VideoStreamEncoder.VIDEO_WIDTH,
@@ -75,6 +81,7 @@ class CarPlayRtspSession(
     private var eventSocket: Socket? = null
     private var hidSocket: Socket? = null
     private var timingSocket: DatagramSocket? = null
+    private var audioControlSocket: DatagramSocket? = null
 
     private var feedbackJob: Job? = null
     private var eventChannelJob: Job? = null
@@ -106,7 +113,8 @@ class CarPlayRtspSession(
         hostIp: String = boundNetwork.gatewayIp,
         preferredPort: Int? = null,
         useMfiEncryption: Boolean = false,
-        useZeroKeyAes: Boolean = true
+        useZeroKeyAes: Boolean = true,
+        enableAudioStream: Boolean = true
     ): CarPlayNegotiatedSession = withContext(Dispatchers.IO) {
         activeHostIp = hostIp
         val isMockLoopback = (preferredPort != null)
@@ -302,6 +310,12 @@ class CarPlayRtspSession(
             MinimalBinaryPlistParser.parseKeySubtree(infoResp.body, "displays")?.let { disp ->
                 BridgeLog.i(LOG_TAG, "GET /info displays: $disp")
             }
+            MinimalBinaryPlistParser.parseKeySubtree(infoResp.body, "audioFormats")?.let { af ->
+                BridgeLog.i(LOG_TAG, "GET /info audioFormats: $af")
+            }
+            (MinimalBinaryPlistParser.parseObject(infoResp.body) as? Map<*, *>)?.get("audioFormats")?.let { fullAf ->
+                BridgeLog.i(LOG_TAG, "GET /info audioFormats FULL: $fullAf")
+            }
             MinimalBinaryPlistParser.parseKeySubtree(infoResp.body, "hidDevices")?.let { hid ->
                 BridgeLog.i(LOG_TAG, "GET /info hidDevices: $hid")
             }
@@ -310,14 +324,90 @@ class CarPlayRtspSession(
         val infoSummary = extractKeyValuesFromBody(infoResp.body)
         BridgeLog.i(LOG_TAG, "GET /info status=${infoResp.statusCode} parsed int fields: $infoSummary")
 
-        // 4. RTSP RECORD + modesChanged BEFORE SETUP #2 (matches real iOS CarPlay sequence)
+        // 4. Optional RTSP SETUP Phase 3 (Main Audio Stream, type=100) BEFORE RECORD
+        var negotiatedAudioDataPort: Int? = null
+        var negotiatedAudioControlPort: Int? = null
+        var negotiatedAudioConnId: Long = rtspSessionNumber + 1L
+        if (enableAudioStream) runCatching {
+            val localAudioCtrlPort = openLocalAudioControlSocket()
+            val preferredFormat = CarPlayAudioStreamer.AUDIO_FORMAT_AAC_LC_48K_STEREO
+            val streamWithId = linkedMapOf<String, Any>(
+                "type" to 100,
+                "streamConnectionID" to negotiatedAudioConnId,
+                "audioType" to "media",
+                "audioFormat" to preferredFormat,
+                "ct" to 4, // AAC-LC
+                "sr" to CarPlayAudioStreamer.SAMPLE_RATE,
+                "ch" to CarPlayAudioStreamer.CHANNELS,
+                "ss" to 16,
+                "spf" to CarPlayAudioStreamer.AAC_SAMPLES_PER_FRAME,
+                "controlPort" to localAudioCtrlPort
+            )
+            var audioResp = sendRequest(
+                method = "SETUP",
+                path = rtspSessionUri,
+                contentType = "application/x-apple-binary-plist",
+                body = MinimalBinaryPlistWriter.encode(linkedMapOf("streams" to listOf(streamWithId)))
+            )
+            if (audioResp.statusCode != 200) {
+                val streamMin = linkedMapOf<String, Any>(
+                    "type" to 100,
+                    "audioType" to "media",
+                    "audioFormat" to preferredFormat,
+                    "ct" to 4,
+                    "spf" to CarPlayAudioStreamer.AAC_SAMPLES_PER_FRAME,
+                    "controlPort" to localAudioCtrlPort
+                )
+                audioResp = sendRequest(
+                    method = "SETUP",
+                    path = rtspSessionUri,
+                    contentType = "application/x-apple-binary-plist",
+                    body = MinimalBinaryPlistWriter.encode(linkedMapOf("streams" to listOf(streamMin)))
+                )
+            }
+            val decoded = if (audioResp.body.isNotEmpty()) MinimalBinaryPlistParser.parseDebugTree(audioResp.body) else ""
+            val audioFields = extractKeyValuesFromBody(audioResp.body)
+            BridgeLog.i(LOG_TAG, "SETUP #3 audio (pre-RECORD) status=${audioResp.statusCode} fields=$audioFields $decoded")
+            if (audioResp.statusCode == 200 && audioFields["dataPort"] != null) {
+                negotiatedAudioDataPort = audioFields["dataPort"]
+                negotiatedAudioControlPort = audioFields["controlPort"]
+                val respRoot = MinimalBinaryPlistParser.parseObject(audioResp.body) as? Map<*, *>
+                val respStreams = respRoot?.get("streams") as? List<*>
+                val respId = (respStreams?.firstOrNull() as? Map<*, *>)?.get("streamConnectionID") as? Long
+                if (respId != null) negotiatedAudioConnId = respId
+            }
+        }.onFailure {
+            BridgeLog.w(LOG_TAG, "SETUP #3 (audio stream) warning: ${it.message}")
+        }
+
+        // 5. RTSP RECORD + FLUSH (if audio enabled) + modesChanged BEFORE SETUP #2
+        val recordHeaders = if (negotiatedAudioDataPort != null) {
+            mapOf("RTP-Info" to "seq=1;rtptime=0")
+        } else {
+            emptyMap()
+        }
         val recordResp = sendRequest(
             method = "RECORD",
             path = rtspSessionUri,
             contentType = null,
-            body = ByteArray(0)
+            body = ByteArray(0),
+            extraHeaders = recordHeaders
         )
         BridgeLog.i(LOG_TAG, "RECORD status=${recordResp.statusCode} (${recordResp.statusLine})")
+        if (negotiatedAudioDataPort != null) {
+            runCatching {
+                val flushResp = sendRequest(
+                    method = "FLUSH",
+                    path = rtspSessionUri,
+                    contentType = null,
+                    body = ByteArray(0),
+                    extraHeaders = mapOf("RTP-Info" to "seq=1;rtptime=0")
+                )
+                BridgeLog.i(LOG_TAG, "FLUSH (audio RTP-Info) status=${flushResp.statusCode} (${flushResp.statusLine})")
+            }.onFailure {
+                BridgeLog.w(LOG_TAG, "FLUSH warning: ${it.message}")
+            }
+        }
 
         // 5. CarPlay mode arbitration: send modesChanged (Controller owns Main Screen resourceID=1)
         runCatching {
@@ -332,7 +422,7 @@ class CarPlayRtspSession(
                         ),
                         "resources" to listOf(
                             linkedMapOf("resourceID" to 1, "entity" to 1),
-                            linkedMapOf("resourceID" to 2, "entity" to 2)
+                            linkedMapOf("resourceID" to 2, "entity" to if (enableAudioStream) 1 else 2)
                         )
                     )
                 )
@@ -407,15 +497,26 @@ class CarPlayRtspSession(
             )
         val negotiatedHidPort = mergedFields["hidPort"] ?: mergedFields["controlPort"]
 
-        // Derive AirPlay video stream AES-128-CTR key/IV (either MFi rawAesKey or 16-byte all-zero key for et=1/unpaired)
+        // Derive AirPlay video & audio stream AES-128-CTR key/IV (either MFi rawAesKey or 16-byte all-zero key for et=1/unpaired)
         val streamCrypto: Pair<ByteArray, ByteArray>? = activeAesKeyForStream?.let { key16 ->
-            deriveAirPlayStreamKeyIv(key16, rtspSessionNumber)
+            deriveAirPlayStreamKeyIv(key16, java.lang.Long.toUnsignedString(rtspSessionNumber))
+        }
+        val audioCrypto: Pair<ByteArray, ByteArray>? = if (negotiatedAudioDataPort != null && activeAesKeyForStream != null) {
+            deriveAirPlayStreamKeyIv(activeAesKeyForStream!!, java.lang.Long.toUnsignedString(negotiatedAudioConnId))
+        } else {
+            null
         }
 
         val negotiated = CarPlayNegotiatedSession(
             host = hostIp,
             controlPort = activePort,
             videoDataPort = negotiatedVideoPort,
+            audioDataPort = negotiatedAudioDataPort,
+            audioControlPort = negotiatedAudioControlPort,
+            audioAesKey = audioCrypto?.first,
+            audioAesIv = audioCrypto?.second,
+            rawAesKey = activeAesKeyForStream,
+            rawAesIv = if (activeAesKeyForStream != null && useMfiEncryption) rawAesIv else ByteArray(16),
             eventPort = negotiatedEventPort,
             hidPort = negotiatedHidPort,
             width = VideoStreamEncoder.VIDEO_WIDTH,
@@ -481,7 +582,7 @@ class CarPlayRtspSession(
         return cipher.doFinal(plaintext)
     }
 
-    private fun deriveAirPlayStreamKeyIv(rawAesKey: ByteArray, streamConnectionId: Long): Pair<ByteArray, ByteArray> {
+    private fun deriveAirPlayStreamKeyIv(rawAesKey: ByteArray, streamConnectionId: String): Pair<ByteArray, ByteArray> {
         val sha512 = MessageDigest.getInstance("SHA-512")
         sha512.update("AirPlayStreamKey$streamConnectionId".toByteArray(StandardCharsets.US_ASCII))
         sha512.update(rawAesKey)
@@ -531,6 +632,34 @@ class CarPlayRtspSession(
         }
         val decoded = MinimalBinaryPlistParser.parseDebugTree(body)
         BridgeLog.i(LOG_TAG, "EVENT RX: $statusLine | headers=$headers | body=${body.size}B $decoded")
+    }
+
+    private fun openLocalAudioControlSocket(): Int {
+        return runCatching {
+            val sock = DatagramSocket()
+            boundNetwork.network?.bindSocket(sock)
+            audioControlSocket = sock
+            BridgeLog.d(LOG_TAG, "Bound local CarPlay audio control UDP socket on port ${sock.localPort}")
+            sock.localPort
+        }.getOrElse { 50020 }
+    }
+
+    private fun findMediaAudioOutputMask(infoBody: ByteArray): Long {
+        val root = MinimalBinaryPlistParser.parseObject(infoBody) as? Map<*, *> ?: return 0L
+        val formats = root["audioFormats"] as? List<*> ?: return 0L
+        for (item in formats) {
+            val m = item as? Map<*, *> ?: continue
+            val t = (m["type"] as? Number)?.toInt()
+            val at = m["audioType"]?.toString()
+            val outMask = (m["audioOutputFormats"] as? Number)?.toLong() ?: 0L
+            if (t == 100 && at == "media" && outMask != 0L) return outMask
+        }
+        for (item in formats) {
+            val m = item as? Map<*, *> ?: continue
+            val outMask = (m["audioOutputFormats"] as? Number)?.toLong() ?: 0L
+            if (outMask != 0L) return outMask
+        }
+        return 0L
     }
 
     private fun openLocalTimingSocket(): Int {
@@ -836,7 +965,8 @@ class CarPlayRtspSession(
         method: String,
         path: String,
         contentType: String?,
-        body: ByteArray
+        body: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap()
     ): HttpRtspResponse = synchronized(rtspLock) {
         val out = controlOut ?: throw IOException("RTSP control OutputStream not open")
         val ins = controlIn ?: throw IOException("RTSP control InputStream not open")
@@ -851,6 +981,9 @@ class CarPlayRtspSession(
         headerBuilder.append("X-Apple-Session-ID: $sessionId\r\n")
         if (contentType != null) {
             headerBuilder.append("Content-Type: $contentType\r\n")
+        }
+        for ((hk, hv) in extraHeaders) {
+            headerBuilder.append("$hk: $hv\r\n")
         }
         headerBuilder.append("Content-Length: ${body.size}\r\n")
         headerBuilder.append("\r\n")
@@ -1229,12 +1362,14 @@ class CarPlayRtspSession(
         runCatching { eventSocket?.close() }
         runCatching { hidSocket?.close() }
         runCatching { timingSocket?.close() }
+        runCatching { audioControlSocket?.close() }
         runCatching { controlIn?.close() }
         runCatching { controlOut?.close() }
         runCatching { controlSocket?.close() }
         eventSocket = null
         hidSocket = null
         timingSocket = null
+        audioControlSocket = null
         controlIn = null
         controlOut = null
         controlSocket = null

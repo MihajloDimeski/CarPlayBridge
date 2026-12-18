@@ -48,56 +48,70 @@
             <TextView
                 android:id="@+id/btnDockHome"
                 android:layout_width="match_parent"
-                android:layout_height="62dp"
-                android:layout_marginBottom="8dp"
+                android:layout_height="52dp"
+                android:layout_marginBottom="6dp"
                 android:background="@drawable/bg_dock_btn_active"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="HOME"
                 android:textColor="#FFFFFF"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnDockMap"
                 android:layout_width="match_parent"
-                android:layout_height="62dp"
-                android:layout_marginBottom="8dp"
+                android:layout_height="52dp"
+                android:layout_marginBottom="6dp"
                 android:background="@drawable/bg_pill_btn"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="MAP"
                 android:textColor="#CBD5E1"
-                android:textSize="15sp"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnDockYouTube"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_pill_btn"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="YT"
+                android:textColor="#F87171"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnDockMusic"
                 android:layout_width="match_parent"
-                android:layout_height="62dp"
-                android:layout_marginBottom="8dp"
+                android:layout_height="52dp"
+                android:layout_marginBottom="6dp"
                 android:background="@drawable/bg_pill_btn"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="MUSIC"
                 android:textColor="#CBD5E1"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnDockPhone"
                 android:layout_width="match_parent"
-                android:layout_height="62dp"
+                android:layout_height="52dp"
                 android:background="@drawable/bg_pill_btn"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="PHONE"
                 android:textColor="#CBD5E1"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <View
@@ -145,7 +159,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="match_parent" />
 
-                    <!-- Top-Left GPS & Route Pill -->
+                    <!-- Top-Left GPS & Map Status Pill (shown when not navigating) -->
                     <TextView
                         android:id="@+id/tvMapStatus"
                         android:layout_width="wrap_content"
@@ -155,10 +169,136 @@
                         android:background="#CC0F172A"
                         android:paddingHorizontal="12dp"
                         android:paddingVertical="6dp"
-                        android:text="GPS Live • Z15"
+                        android:text="Dark Map • Z15"
                         android:textColor="#F8FAFC"
                         android:textSize="14sp"
                         android:textStyle="bold" />
+
+                    <!-- CarPlay-Style Live Turn-by-Turn Banner (auto-visible when routing) -->
+                    <LinearLayout
+                        android:id="@+id/cardTurnBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="top"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginEnd="136dp"
+                        android:background="@drawable/bg_green_btn"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="8dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/tvTurnArrow"
+                            android:layout_width="42dp"
+                            android:layout_height="42dp"
+                            android:background="#33000000"
+                            android:gravity="center"
+                            android:text="↱"
+                            android:textColor="#FFFFFF"
+                            android:textSize="26sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tvTurnInstruction"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="Turn right"
+                                android:textColor="#FFFFFF"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvTurnSub"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="in 200 m • 3.2 km • 7 min"
+                                android:textColor="#DCFCE7"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/btnTurnNext"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="6dp"
+                            android:background="#44000000"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="10dp"
+                            android:text="Next"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnTurnEnd"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="6dp"
+                            android:background="#CC991B1B"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="10dp"
+                            android:text="End"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- Top-Right Search & Dark/Day/Sat Style Controls -->
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="10dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnMapSearchOpen"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_dock_btn_active"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="10dp"
+                            android:text="Search"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnMapStyleCycle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:background="@drawable/bg_pill_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="10dp"
+                            android:text="Dark"
+                            android:textColor="#38BDF8"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <!-- Bottom-Left Quick POI Route Pills -->
                     <LinearLayout
@@ -177,7 +317,7 @@
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center"
-                            android:paddingHorizontal="12dp"
+                            android:paddingHorizontal="11dp"
                             android:text="Gas"
                             android:textColor="#F8FAFC"
                             android:textSize="13sp"
@@ -192,8 +332,23 @@
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center"
-                            android:paddingHorizontal="12dp"
+                            android:paddingHorizontal="11dp"
                             android:text="Coffee"
+                            android:textColor="#F8FAFC"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPoiFood"
+                            android:layout_width="wrap_content"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="11dp"
+                            android:text="Food"
                             android:textColor="#F8FAFC"
                             android:textSize="13sp"
                             android:textStyle="bold" />
@@ -207,7 +362,7 @@
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center"
-                            android:paddingHorizontal="12dp"
+                            android:paddingHorizontal="11dp"
                             android:text="Park"
                             android:textColor="#F8FAFC"
                             android:textSize="13sp"
@@ -217,7 +372,6 @@
                             android:id="@+id/btnMapClearRoute"
                             android:layout_width="wrap_content"
                             android:layout_height="38dp"
-                            android:layout_marginEnd="6dp"
                             android:background="@drawable/bg_pill_btn"
                             android:clickable="true"
                             android:focusable="true"
@@ -227,6 +381,99 @@
                             android:textColor="#FCA5A5"
                             android:textSize="13sp"
                             android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- On-Screen 7090P Search & Car Keyboard Overlay -->
+                    <LinearLayout
+                        android:id="@+id/overlayMapSearch"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="#F20B111C"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:orientation="vertical"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tvCarSearchQuery"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1"
+                                android:background="#1E293B"
+                                android:gravity="center_vertical"
+                                android:hint="Type address/place or search from phone..."
+                                android:paddingHorizontal="12dp"
+                                android:singleLine="true"
+                                android:text=""
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnCarSearchGo"
+                                android:layout_width="64dp"
+                                android:layout_height="match_parent"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_green_btn"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:text="GO"
+                                android:textColor="#FFFFFF"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnCarSearchBack"
+                                android:layout_width="46dp"
+                                android:layout_height="match_parent"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_pill_btn"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:text="⌫"
+                                android:textColor="#FCA5A5"
+                                android:textSize="18sp" />
+
+                            <TextView
+                                android:id="@+id/btnCarSearchClose"
+                                android:layout_width="44dp"
+                                android:layout_height="match_parent"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_pill_btn"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:text="✕"
+                                android:textColor="#CBD5E1"
+                                android:textSize="18sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <!-- Search Results List (top 3 clickable items) -->
+                        <LinearLayout
+                            android:id="@+id/carSearchResultsContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_marginVertical="6dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical" />
+
+                        <!-- Compact QWERTY Car Touch Keyboard (populated dynamically) -->
+                        <LinearLayout
+                            android:id="@+id/carKeyboardContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical" />
                     </LinearLayout>
 
                     <!-- Right-Side Map Zoom & Recenter Controls -->
@@ -503,8 +750,8 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="G-MAPS"
-                                android:textColor="#4ADE80"
+                                android:text="YOUTUBE"
+                                android:textColor="#F87171"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
 
@@ -512,7 +759,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="Phone App"
+                                android:text="Video &amp; Music"
                                 android:textColor="#94A3B8"
                                 android:textSize="12sp" />
                         </LinearLayout>
@@ -763,6 +1010,146 @@
                         android:textSize="16sp"
                         android:textStyle="bold" />
                 </LinearLayout>
+            </LinearLayout>
+
+            <!-- STAGE 4: EMBEDDED YOUTUBE & YOUTUBE MUSIC PLAYER -->
+            <LinearLayout
+                android:id="@+id/stageYouTubeFull"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_dashboard_tile"
+                android:orientation="vertical"
+                android:padding="6dp"
+                android:visibility="gone">
+
+                <!-- Top YouTube / YT Music Toolbar -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnYtModeVideo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_dock_btn_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="YouTube"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnYtModeMusic"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_pill_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="YT Music"
+                        android:textColor="#F87171"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnYtBack"
+                        android:layout_width="46dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_pill_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="◀"
+                        android:textColor="#FFFFFF"
+                        android:textSize="16sp" />
+
+                    <TextView
+                        android:id="@+id/btnYtPlayPause"
+                        android:layout_width="64dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_green_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="▶/⏸"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnYtReload"
+                        android:layout_width="44dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_pill_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="↻"
+                        android:textColor="#CBD5E1"
+                        android:textSize="18sp" />
+
+                    <TextView
+                        android:id="@+id/btnYtPresetLofi"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_pill_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="Lo-Fi"
+                        android:textColor="#38BDF8"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnYtPresetDrive"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_pill_btn"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="Drive Mix"
+                        android:textColor="#38BDF8"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvYtStatus"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:gravity="end"
+                        android:maxLines="1"
+                        android:paddingEnd="6dp"
+                        android:text="Type on phone → YT/YTM"
+                        android:textColor="#94A3B8"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <FrameLayout
+                    android:id="@+id/ytWebContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:background="#000000" />
             </LinearLayout>
 
             <!-- STAGE 3: FUNCTIONAL PHONE DIALER -->

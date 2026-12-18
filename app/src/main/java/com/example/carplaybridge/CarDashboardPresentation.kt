@@ -18,12 +18,27 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,8 +46,10 @@ import java.util.Locale
 /**
  * Functional 1152x432 CarPlay-style automotive dashboard rendered onto the 7090P VirtualDisplay.
  * Features:
- * - Direct native MotionEvent touch injection from 7090P HID reports (no AccessibilityService required)
- * - Live interactive dark-mode GPS map with pan, zoom, recenter, and nearby OSRM routing
+ * - Native zero-API-key OpenStreetMap / Esri Satellite map with Dark / Day / Satellite modes
+ * - Live OSRM Turn-by-Turn directions banner + on-screen 7090P search & keyboard
+ * - Real-time Phone-to-HeadUnit address search & routing via CarNavigationBus
+ * - Direct native MotionEvent touch injection from 7090P HID reports
  * - System media controls (Spotify, YouTube Music, etc.) + built-in live Car Radio streamer
  * - Touch phone dialer & quick app launchers
  */
@@ -42,10 +59,11 @@ class CarDashboardPresentation(
 ) : Presentation(outerContext, display) {
 
     private enum class DashboardTab {
-        HOME, MAP, MUSIC, PHONE
+        HOME, MAP, YOUTUBE, MUSIC, PHONE
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val audioManager = outerContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val locationManager = outerContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -58,16 +76,40 @@ class CarDashboardPresentation(
     private var tvSpeed: TextView? = null
     private var tvStatus: TextView? = null
     private var tvMapStatus: TextView? = null
+    private var btnMapStyleCycle: TextView? = null
+
+    // Live Turn-by-Turn banner views
+    private var cardTurnBanner: View? = null
+    private var tvTurnArrow: TextView? = null
+    private var tvTurnInstruction: TextView? = null
+    private var tvTurnSub: TextView? = null
+
+    // On-screen 7090P search overlay views
+    private var overlayMapSearch: View? = null
+    private var tvCarSearchQuery: TextView? = null
+    private var carSearchResultsContainer: LinearLayout? = null
+    private var carKeyboardContainer: LinearLayout? = null
+    private val carSearchText = StringBuilder()
 
     private var btnDockHome: TextView? = null
     private var btnDockMap: TextView? = null
+    private var btnDockYouTube: TextView? = null
     private var btnDockMusic: TextView? = null
     private var btnDockPhone: TextView? = null
 
     private var stageMapSplit: View? = null
     private var colHomeRight: View? = null
+    private var stageYouTubeFull: View? = null
     private var stageMusicFull: View? = null
     private var stagePhoneFull: View? = null
+
+    // Embedded YouTube / YT Music WebView
+    private var ytWebContainer: FrameLayout? = null
+    private var ytWebView: WebView? = null
+    private var tvYtStatus: TextView? = null
+    private var btnYtModeVideo: TextView? = null
+    private var btnYtModeMusic: TextView? = null
+    private var ytCurrentIsMusic: Boolean = false
 
     private var tvMiniMusicState: TextView? = null
     private var tvMiniVolume: TextView? = null
@@ -102,7 +144,6 @@ class CarDashboardPresentation(
     private val framePump = object : Runnable {
         override fun run() {
             frameCounter++
-            // Keep surface actively refreshing (~25-30 fps) for smooth 7090P H.264 lock
             rootView?.invalidate()
             if (frameCounter % 25 == 0) {
                 tvClock?.text = timeFormat.format(Date())
@@ -126,16 +167,34 @@ class CarDashboardPresentation(
         tvSpeed = findViewById(R.id.tvDashSpeed)
         tvStatus = findViewById(R.id.tvDashStatus)
         tvMapStatus = findViewById(R.id.tvMapStatus)
+        btnMapStyleCycle = findViewById(R.id.btnMapStyleCycle)
+
+        cardTurnBanner = findViewById(R.id.cardTurnBanner)
+        tvTurnArrow = findViewById(R.id.tvTurnArrow)
+        tvTurnInstruction = findViewById(R.id.tvTurnInstruction)
+        tvTurnSub = findViewById(R.id.tvTurnSub)
+
+        overlayMapSearch = findViewById(R.id.overlayMapSearch)
+        tvCarSearchQuery = findViewById(R.id.tvCarSearchQuery)
+        carSearchResultsContainer = findViewById(R.id.carSearchResultsContainer)
+        carKeyboardContainer = findViewById(R.id.carKeyboardContainer)
 
         btnDockHome = findViewById(R.id.btnDockHome)
         btnDockMap = findViewById(R.id.btnDockMap)
+        btnDockYouTube = findViewById(R.id.btnDockYouTube)
         btnDockMusic = findViewById(R.id.btnDockMusic)
         btnDockPhone = findViewById(R.id.btnDockPhone)
 
         stageMapSplit = findViewById(R.id.stageMapSplit)
         colHomeRight = findViewById(R.id.colHomeRight)
+        stageYouTubeFull = findViewById(R.id.stageYouTubeFull)
         stageMusicFull = findViewById(R.id.stageMusicFull)
         stagePhoneFull = findViewById(R.id.stagePhoneFull)
+
+        ytWebContainer = findViewById(R.id.ytWebContainer)
+        tvYtStatus = findViewById(R.id.tvYtStatus)
+        btnYtModeVideo = findViewById(R.id.btnYtModeVideo)
+        btnYtModeMusic = findViewById(R.id.btnYtModeMusic)
 
         tvMiniMusicState = findViewById(R.id.tvMiniMusicState)
         tvMiniVolume = findViewById(R.id.tvMiniVolume)
@@ -150,6 +209,8 @@ class CarDashboardPresentation(
 
         setupDockNavigation()
         setupMapControls()
+        setupOnScreenSearch()
+        setupYouTubeControls()
         setupMusicControls()
         setupPhoneDialer()
         selectTab(DashboardTab.HOME)
@@ -159,17 +220,94 @@ class CarDashboardPresentation(
     override fun onStart() {
         super.onStart()
         TouchEventBridge.setDashboardTouchHandler { ev -> injectDirectTouch(ev) }
+        observeNavigationBus()
         startGpsTracking()
         handler.post(framePump)
     }
 
     override fun onStop() {
         TouchEventBridge.setDashboardTouchHandler(null)
+        uiScope.cancel()
         stopGpsTracking()
         stopRadio()
+        runCatching {
+            ytWebView?.stopLoading()
+            ytWebView?.destroy()
+        }
+        ytWebView = null
         carMapView?.shutdown()
         handler.removeCallbacks(framePump)
         super.onStop()
+    }
+
+    private fun observeNavigationBus() {
+        // React instantaneously to address searches & commands sent from MainActivity (phone)
+        uiScope.launch {
+            CarNavigationBus.commands.collect { cmd ->
+                when (cmd) {
+                    is NavCommand.RouteTo -> {
+                        if (activeTab != DashboardTab.HOME && activeTab != DashboardTab.MAP) {
+                            selectTab(DashboardTab.HOME)
+                        }
+                        overlayMapSearch?.visibility = View.GONE
+                        carMapView?.routeToPoint(cmd.lat, cmd.lon, cmd.name)
+                    }
+                    is NavCommand.PreviewPlace -> {
+                        if (activeTab != DashboardTab.HOME && activeTab != DashboardTab.MAP) {
+                            selectTab(DashboardTab.HOME)
+                        }
+                        overlayMapSearch?.visibility = View.GONE
+                        carMapView?.previewLocation(cmd.lat, cmd.lon, cmd.name)
+                    }
+                    is NavCommand.OpenYouTube -> {
+                        openYouTubeUrl(cmd.url, isMusic = cmd.url.contains("music.youtube"), label = cmd.label)
+                    }
+                    NavCommand.ClearRoute -> {
+                        carMapView?.clearRoute()
+                        renderTurnBanner(null)
+                    }
+                    NavCommand.Recenter -> {
+                        carMapView?.recenterOnGps()
+                    }
+                    is NavCommand.SetStyle -> {
+                        carMapView?.setTileStyle(cmd.style)
+                        btnMapStyleCycle?.text = cmd.style.label
+                    }
+                }
+            }
+        }
+        // Keep the Turn-by-Turn banner synced as live GPS advances maneuvers
+        uiScope.launch {
+            CarNavigationBus.activeRoute.collect { route ->
+                carMapView?.syncRouteFromBus(route)
+                renderTurnBanner(route)
+            }
+        }
+    }
+
+    private fun renderTurnBanner(route: ActiveRoute?) {
+        if (route == null) {
+            cardTurnBanner?.visibility = View.GONE
+            tvMapStatus?.visibility = View.VISIBLE
+            return
+        }
+        cardTurnBanner?.visibility = View.VISIBLE
+        tvMapStatus?.visibility = View.GONE
+
+        val step = route.steps.getOrNull(route.currentStepIndex)
+        tvTurnArrow?.text = step?.arrow ?: "↑"
+        tvTurnInstruction?.text = step?.instruction ?: "Navigate to ${route.destinationName}"
+        val stepDistText = CarNavigationBus.formatDistance(
+            route.distanceToNextStepM.takeIf { it > 0.0 } ?: (step?.distanceM ?: (route.totalDistanceKm * 1000.0))
+        )
+        tvTurnSub?.text = String.format(
+            Locale.US,
+            "in %s  •  %.1f km  •  %d min  •  ETA %s",
+            stepDistText,
+            route.totalDistanceKm,
+            route.totalDurationMin,
+            route.etaText
+        )
     }
 
     /**
@@ -219,6 +357,10 @@ class CarDashboardPresentation(
     private fun setupDockNavigation() {
         btnDockHome?.setOnClickListener { selectTab(DashboardTab.HOME) }
         btnDockMap?.setOnClickListener { selectTab(DashboardTab.MAP) }
+        btnDockYouTube?.setOnClickListener {
+            selectTab(DashboardTab.YOUTUBE)
+            ensureYouTubeWebViewLoaded()
+        }
         btnDockMusic?.setOnClickListener { selectTab(DashboardTab.MUSIC) }
         btnDockPhone?.setOnClickListener { selectTab(DashboardTab.PHONE) }
     }
@@ -227,6 +369,7 @@ class CarDashboardPresentation(
         activeTab = tab
         styleDockButton(btnDockHome, tab == DashboardTab.HOME)
         styleDockButton(btnDockMap, tab == DashboardTab.MAP)
+        styleDockButton(btnDockYouTube, tab == DashboardTab.YOUTUBE, inactiveColor = 0xFFF87171.toInt())
         styleDockButton(btnDockMusic, tab == DashboardTab.MUSIC)
         styleDockButton(btnDockPhone, tab == DashboardTab.PHONE)
 
@@ -234,22 +377,32 @@ class CarDashboardPresentation(
             DashboardTab.HOME -> {
                 stageMapSplit?.visibility = View.VISIBLE
                 colHomeRight?.visibility = View.VISIBLE
+                stageYouTubeFull?.visibility = View.GONE
                 stageMusicFull?.visibility = View.GONE
                 stagePhoneFull?.visibility = View.GONE
             }
             DashboardTab.MAP -> {
                 stageMapSplit?.visibility = View.VISIBLE
                 colHomeRight?.visibility = View.GONE
+                stageYouTubeFull?.visibility = View.GONE
+                stageMusicFull?.visibility = View.GONE
+                stagePhoneFull?.visibility = View.GONE
+            }
+            DashboardTab.YOUTUBE -> {
+                stageMapSplit?.visibility = View.GONE
+                stageYouTubeFull?.visibility = View.VISIBLE
                 stageMusicFull?.visibility = View.GONE
                 stagePhoneFull?.visibility = View.GONE
             }
             DashboardTab.MUSIC -> {
                 stageMapSplit?.visibility = View.GONE
+                stageYouTubeFull?.visibility = View.GONE
                 stageMusicFull?.visibility = View.VISIBLE
                 stagePhoneFull?.visibility = View.GONE
             }
             DashboardTab.PHONE -> {
                 stageMapSplit?.visibility = View.GONE
+                stageYouTubeFull?.visibility = View.GONE
                 stageMusicFull?.visibility = View.GONE
                 stagePhoneFull?.visibility = View.VISIBLE
             }
@@ -257,24 +410,140 @@ class CarDashboardPresentation(
         BridgeLog.i("Dashboard", "Switched CarPlay tab -> ${tab.name}")
     }
 
-    private fun styleDockButton(btn: TextView?, active: Boolean) {
+    private fun styleDockButton(btn: TextView?, active: Boolean, inactiveColor: Int = 0xFFCBD5E1.toInt()) {
         btn ?: return
         btn.setBackgroundResource(if (active) R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
-        btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFCBD5E1.toInt())
+        btn.setTextColor(if (active) 0xFFFFFFFF.toInt() else inactiveColor)
+    }
+
+    private fun setupYouTubeControls() {
+        btnYtModeVideo?.setOnClickListener {
+            openYouTubeUrl("https://m.youtube.com", isMusic = false, label = "YouTube")
+        }
+        btnYtModeMusic?.setOnClickListener {
+            openYouTubeUrl("https://music.youtube.com", isMusic = true, label = "YT Music")
+        }
+        findViewById<View>(R.id.btnYtBack)?.setOnClickListener {
+            if (ytWebView?.canGoBack() == true) ytWebView?.goBack()
+        }
+        findViewById<View>(R.id.btnYtReload)?.setOnClickListener {
+            ytWebView?.reload()
+        }
+        findViewById<View>(R.id.btnYtPlayPause)?.setOnClickListener {
+            ytWebView?.evaluateJavascript(
+                "(function(){var v=document.querySelector('video,audio');if(v){if(v.paused)v.play();else v.pause();}})();",
+                null
+            )
+        }
+        findViewById<View>(R.id.btnYtPresetLofi)?.setOnClickListener {
+            openYouTubeUrl("https://m.youtube.com/results?search_query=lofi+hip+hop+radio+beats+to+drive+to", isMusic = false, label = "Lo-Fi Radio")
+        }
+        findViewById<View>(R.id.btnYtPresetDrive)?.setOnClickListener {
+            openYouTubeUrl("https://m.youtube.com/results?search_query=night+drive+music+mix", isMusic = false, label = "Drive Mix")
+        }
+    }
+
+    private fun openYouTubeUrl(url: String, isMusic: Boolean, label: String) {
+        stopRadio()
+        ytCurrentIsMusic = isMusic
+        selectTab(DashboardTab.YOUTUBE)
+        btnYtModeVideo?.setBackgroundResource(if (!isMusic) R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
+        btnYtModeMusic?.setBackgroundResource(if (isMusic) R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
+        btnYtModeMusic?.setTextColor(if (isMusic) 0xFFFFFFFF.toInt() else 0xFFF87171.toInt())
+        tvYtStatus?.text = "Loading $label..."
+        val wv = ensureYouTubeWebViewLoaded()
+        wv?.loadUrl(url)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureYouTubeWebViewLoaded(): WebView? {
+        ytWebView?.let { return it }
+        val container = ytWebContainer ?: return null
+        return runCatching {
+            val wv = WebView(context).apply {
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                setBackgroundColor(0xFF000000.toInt())
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    userAgentString =
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                }
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val u = request?.url?.toString().orEmpty()
+                        // Keep YouTube / Google sign-in links inside the embedded 7090P player
+                        return !(u.startsWith("http://") || u.startsWith("https://"))
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        tvYtStatus?.text = view?.title?.take(34) ?: (if (ytCurrentIsMusic) "YT Music" else "YouTube")
+                        // Dismiss annoying "Open in YouTube App" banners
+                        view?.evaluateJavascript(
+                            "(function(){var s=document.createElement('style');s.innerHTML='.ytm-autonav-bar,ytm-app-install-banner,ytmusic-mealbar-promo-renderer{display:none!important;}';document.head.appendChild(s);})();",
+                            null
+                        )
+                    }
+                }
+            }
+            container.removeAllViews()
+            container.addView(
+                wv,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            ytWebView = wv
+            wv.loadUrl("https://m.youtube.com")
+            BridgeLog.i("Dashboard", "Embedded YouTube/YT Music WebView initialized on 7090P Presentation")
+            wv
+        }.onFailure { e ->
+            BridgeLog.e("Dashboard", "Failed to initialize YouTube WebView", e)
+            tvYtStatus?.text = "WebView error: ${e.message}"
+        }.getOrNull()
     }
 
     private fun setupMapControls() {
         carMapView?.onStatusChanged = { text ->
             tvMapStatus?.text = text
         }
+        carMapView?.onRouteChanged = { route ->
+            renderTurnBanner(route)
+        }
         findViewById<View>(R.id.btnMapZoomIn)?.setOnClickListener { carMapView?.zoomIn() }
         findViewById<View>(R.id.btnMapZoomOut)?.setOnClickListener { carMapView?.zoomOut() }
         findViewById<View>(R.id.btnMapRecenter)?.setOnClickListener { carMapView?.recenterOnGps() }
+        findViewById<View>(R.id.btnTurnNext)?.setOnClickListener { CarNavigationBus.advanceStepManually() }
+        findViewById<View>(R.id.btnTurnEnd)?.setOnClickListener { carMapView?.clearRoute() }
+
+        btnMapStyleCycle?.setOnClickListener {
+            val nextStyle = (carMapView?.getTileStyle() ?: MapTileStyle.DARK).next()
+            CarNavigationBus.sendCommand(NavCommand.SetStyle(nextStyle))
+        }
+        findViewById<View>(R.id.btnMapSearchOpen)?.setOnClickListener {
+            if (activeTab == DashboardTab.HOME) {
+                selectTab(DashboardTab.MAP)
+            }
+            overlayMapSearch?.visibility = View.VISIBLE
+            renderCarSearchQuickSuggestions()
+        }
         findViewById<View>(R.id.btnPoiGas)?.setOnClickListener {
             carMapView?.routeToNearbyQuery("Gas", "fuel")
         }
         findViewById<View>(R.id.btnPoiCoffee)?.setOnClickListener {
             carMapView?.routeToNearbyQuery("Coffee", "cafe")
+        }
+        findViewById<View>(R.id.btnPoiFood)?.setOnClickListener {
+            carMapView?.routeToNearbyQuery("Food", "restaurant")
         }
         findViewById<View>(R.id.btnPoiParking)?.setOnClickListener {
             carMapView?.routeToNearbyQuery("Parking", "parking")
@@ -283,7 +552,178 @@ class CarDashboardPresentation(
             carMapView?.clearRoute()
         }
         findViewById<View>(R.id.btnQuickGMaps)?.setOnClickListener {
-            launchAppOrUri("com.google.android.apps.maps", Uri.parse("geo:0,0"))
+            openYouTubeUrl("https://m.youtube.com", isMusic = false, label = "YouTube")
+        }
+    }
+
+    private fun setupOnScreenSearch() {
+        findViewById<View>(R.id.btnCarSearchClose)?.setOnClickListener {
+            overlayMapSearch?.visibility = View.GONE
+        }
+        findViewById<View>(R.id.btnCarSearchBack)?.setOnClickListener {
+            if (carSearchText.isNotEmpty()) {
+                carSearchText.deleteCharAt(carSearchText.length - 1)
+                tvCarSearchQuery?.text = carSearchText.toString()
+            }
+        }
+        findViewById<View>(R.id.btnCarSearchGo)?.setOnClickListener {
+            runOnScreenSearch(carSearchText.toString())
+        }
+
+        // Build compact 3-row QWERTY touch keyboard for 7090P
+        val container = carKeyboardContainer ?: return
+        container.removeAllViews()
+        val rows = listOf(
+            listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"),
+            listOf("A", "S", "D", "F", "G", "H", "J", "K", "L"),
+            listOf("Z", "X", "C", "V", "B", "N", "M", "SPACE", "CLR")
+        )
+        for (rowKeys in rows) {
+            val rowLayout = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    44
+                ).apply { topMargin = 4 }
+            }
+            for (k in rowKeys) {
+                val weight = if (k == "SPACE") 2.2f else if (k == "CLR") 1.3f else 1f
+                val btn = TextView(context).apply {
+                    text = if (k == "SPACE") "SPACE" else k
+                    gravity = Gravity.CENTER
+                    setTextColor(if (k == "CLR") 0xFFFCA5A5.toInt() else 0xFFFFFFFF.toInt())
+                    textSize = if (k.length > 1) 12f else 15f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setBackgroundResource(R.drawable.bg_pill_btn)
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        weight
+                    ).apply { marginEnd = 4 }
+                    setOnClickListener {
+                        when (k) {
+                            "SPACE" -> if (carSearchText.length < 36) carSearchText.append(' ')
+                            "CLR" -> carSearchText.clear()
+                            else -> if (carSearchText.length < 36) carSearchText.append(k.lowercase())
+                        }
+                        tvCarSearchQuery?.text = carSearchText.toString()
+                    }
+                }
+                rowLayout.addView(btn)
+            }
+            container.addView(rowLayout)
+        }
+    }
+
+    private fun renderCarSearchQuickSuggestions() {
+        val list = carSearchResultsContainer ?: return
+        list.removeAllViews()
+        val chipsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                44
+            ).apply { bottomMargin = 6 }
+        }
+        val categories = listOf(
+            "Gas" to "fuel",
+            "Coffee" to "cafe",
+            "Food" to "restaurant",
+            "Market" to "supermarket",
+            "Pharmacy" to "pharmacy",
+            "Hospital" to "hospital"
+        )
+        for ((label, query) in categories) {
+            val chip = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(0xFF38BDF8.toInt())
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setBackgroundResource(R.drawable.bg_pill_btn)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    1f
+                ).apply { marginEnd = 6 }
+                setOnClickListener {
+                    carSearchText.clear()
+                    carSearchText.append(query)
+                    tvCarSearchQuery?.text = label
+                    runOnScreenSearch(query)
+                }
+            }
+            chipsRow.addView(chip)
+        }
+        list.addView(chipsRow)
+
+        val hint = TextView(context).apply {
+            text = "Tip: You can also type any address on your phone in CarPlayBridge — it routes here instantly!"
+            setTextColor(0xFF94A3B8.toInt())
+            textSize = 14f
+            setPadding(8, 12, 8, 8)
+        }
+        list.addView(hint)
+    }
+
+    private fun runOnScreenSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val list = carSearchResultsContainer ?: return
+        list.removeAllViews()
+        list.addView(
+            TextView(context).apply {
+                text = "Searching \"$trimmed\"..."
+                setTextColor(0xFF38BDF8.toInt())
+                textSize = 16f
+                setPadding(10, 14, 10, 10)
+            }
+        )
+        uiScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                CarNavigationBus.searchPlaces(trimmed, limit = 3)
+            }
+            list.removeAllViews()
+            if (results.isEmpty()) {
+                list.addView(
+                    TextView(context).apply {
+                        text = "No results found for \"$trimmed\""
+                        setTextColor(0xFFFCA5A5.toInt())
+                        textSize = 16f
+                        setPadding(10, 14, 10, 10)
+                    }
+                )
+                return@launch
+            }
+            for (place in results.take(3)) {
+                val distStr = place.distanceKm?.let { String.format(Locale.US, " • %.1f km", it) }.orEmpty()
+                val row = TextView(context).apply {
+                    text = "↱  ${place.name}$distStr  —  ${place.subtitle}"
+                    setTextColor(0xFFF8FAFC.toInt())
+                    textSize = 15f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_pill_btn)
+                    setPadding(14, 0, 14, 0)
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        46
+                    ).apply { bottomMargin = 6 }
+                    setOnClickListener {
+                        overlayMapSearch?.visibility = View.GONE
+                        carMapView?.routeToPoint(place.lat, place.lon, place.name)
+                    }
+                }
+                list.addView(row)
+            }
         }
     }
 
@@ -324,9 +764,7 @@ class CarDashboardPresentation(
             handler.postDelayed({ sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 1_200L)
         }
         val ytMusicAction = View.OnClickListener {
-            stopRadio()
-            launchAppOrUri("com.google.android.apps.youtube.music", Uri.parse("https://music.youtube.com"))
-            handler.postDelayed({ sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 1_200L)
+            openYouTubeUrl("https://music.youtube.com", isMusic = true, label = "YT Music")
         }
 
         findViewById<View>(R.id.btnMiniPlayPause)?.setOnClickListener(playPauseAction)
@@ -486,8 +924,14 @@ class CarDashboardPresentation(
         val stateLabel = if (playing) "● PLAYING" else "AUDIO READY"
         tvMiniMusicState?.text = stateLabel
         tvMiniMusicState?.setTextColor(if (playing) 0xFF4ADE80.toInt() else 0xFF94A3B8.toInt())
-        tvMiniVolume?.text = "Vol $volPct%"
-        tvFullMusicBadge?.text = "$stateLabel • VOL $volPct%"
+        val route = AudioRouteHelper.current(context)
+        val routeShort = when (route.route) {
+            AudioRouteHelper.Route.HEAD_UNIT_BT -> "Car BT"
+            AudioRouteHelper.Route.OTHER_BT -> "Other BT"
+            AudioRouteHelper.Route.PHONE -> "Phone spkr"
+        }
+        tvMiniVolume?.text = "Vol $volPct% \u2022 $routeShort"
+        tvFullMusicBadge?.text = "$stateLabel \u2022 VOL $volPct% \u2022 ${route.label}"
 
         if (activeRadioStation != null) {
             tvMiniTrackTitle?.text = activeRadioStation
@@ -525,7 +969,7 @@ class CarDashboardPresentation(
                 }
             }
             bestLast?.let { applyLocation(it) }
-            BridgeLog.i("Dashboard", "Live GPS tracking started for CarMapView (initialFix=${bestLast != null})")
+            BridgeLog.i("Dashboard", "Live GPS tracking started (initialFix=${bestLast != null})")
         }.onFailure {
             BridgeLog.w("Dashboard", "GPS listener setup warning: ${it.message}")
         }

@@ -10,7 +10,11 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +24,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.carplaybridge.databinding.ActivityMainBinding
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -43,12 +50,21 @@ class MainActivity : AppCompatActivity() {
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val useDashboard = binding.cbDashboardMode.isChecked
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            BridgeLog.i("UI", "MediaProjection consent granted; starting BridgeForegroundService")
+            BridgeLog.i("UI", "MediaProjection consent granted (useDashboard=$useDashboard -> audio capture enabled); starting BridgeForegroundService")
             launchBridgeService(
                 resultCode = result.resultCode,
                 projectionData = result.data,
-                useDashboard = false
+                useDashboard = useDashboard
+            )
+        } else if (useDashboard) {
+            BridgeLog.w("UI", "MediaProjection declined in Dashboard mode; starting dashboard without system audio capture")
+            Toast.makeText(this, "Starting Dashboard (allow screen capture to route phone audio to 7090P)", Toast.LENGTH_LONG).show()
+            launchBridgeService(
+                resultCode = Activity.RESULT_CANCELED,
+                projectionData = null,
+                useDashboard = true
             )
         } else {
             BridgeLog.w("UI", "MediaProjection consent cancelled by user")
@@ -80,6 +96,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleLaunchIntentExtras(launchIntent: Intent?) {
         if (launchIntent == null) return
+        if (launchIntent.getBooleanExtra("stop_bridge", false)) {
+            BridgeLog.i("UI", "stop_bridge active -> stopping BridgeForegroundService cleanly (TEARDOWN)")
+            stopBridgeService()
+            return
+        }
         val autoSelfTest = launchIntent.getBooleanExtra("autostart_selftest", false)
         if (autoSelfTest) {
             BridgeLog.i("UI", "autostart_selftest active -> launching local loopback RTSP+Encoder self-test")
@@ -105,6 +126,8 @@ class MainActivity : AppCompatActivity() {
             binding.cbAirPlayFraming.isChecked = launchIntent.getBooleanExtra("use_airplay_framing", true)
         }
         val useMfiEnc = launchIntent.getBooleanExtra("use_mfi_enc", false)
+        val enableAudio = launchIntent.getBooleanExtra("enable_audio", true)
+        val audioCipher = launchIntent.getStringExtra("audio_cipher") ?: "none"
         val useZeroKeyAes = launchIntent.getBooleanExtra("use_zero_key_aes", true)
         val configFlags = if (launchIntent.hasExtra("config_flags")) {
             launchIntent.getIntExtra("config_flags", 0x04)
@@ -133,6 +156,8 @@ class MainActivity : AppCompatActivity() {
                 useDashboard = true,
                 localSelfTest = false,
                 useMfiEncryption = useMfiEnc,
+                enableAudio = enableAudio,
+                audioCipher = audioCipher,
                 useZeroKeyAes = useZeroKeyAes,
                 configFlags = configFlags,
                 frameFlags = frameFlags,
@@ -185,6 +210,153 @@ class MainActivity : AppCompatActivity() {
             cm.setPrimaryClip(ClipData.newPlainText("CarPlayBridge Logs", allText))
             Toast.makeText(this, "Copied ${BridgeLog.logs.value.size} log lines", Toast.LENGTH_SHORT).show()
         }
+
+        // Phone-to-7090P live address search & navigation controls
+        binding.btnNavSearch.setOnClickListener {
+            performPhoneMapSearch()
+        }
+        binding.btnNavYouTube.setOnClickListener {
+            val q = binding.etNavSearch.text?.toString()?.trim().orEmpty()
+            val url = if (q.isNotEmpty()) {
+                "https://m.youtube.com/results?search_query=${java.net.URLEncoder.encode(q, "UTF-8")}"
+            } else {
+                "https://m.youtube.com"
+            }
+            CarNavigationBus.sendCommand(NavCommand.OpenYouTube(url, if (q.isNotEmpty()) "YT: $q" else "YouTube"))
+            Toast.makeText(this, "Opened YouTube on 7090P", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnNavYtMusic.setOnClickListener {
+            val q = binding.etNavSearch.text?.toString()?.trim().orEmpty()
+            val url = if (q.isNotEmpty()) {
+                "https://music.youtube.com/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}"
+            } else {
+                "https://music.youtube.com"
+            }
+            CarNavigationBus.sendCommand(NavCommand.OpenYouTube(url, if (q.isNotEmpty()) "YTM: $q" else "YT Music"))
+            Toast.makeText(this, "Opened YT Music on 7090P", Toast.LENGTH_SHORT).show()
+        }
+        binding.etNavSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                performPhoneMapSearch()
+                true
+            } else {
+                false
+            }
+        }
+        binding.btnNavStyle.setOnClickListener {
+            val next = CarNavigationBus.mapStyle.value.next()
+            CarNavigationBus.sendCommand(NavCommand.SetStyle(next))
+        }
+        binding.btnNavRecenter.setOnClickListener {
+            CarNavigationBus.sendCommand(NavCommand.Recenter)
+        }
+        binding.btnNavClear.setOnClickListener {
+            CarNavigationBus.sendCommand(NavCommand.ClearRoute)
+            binding.navResultsContainer.visibility = View.GONE
+            binding.navResultsContainer.removeAllViews()
+        }
+    }
+
+    private fun performPhoneMapSearch() {
+        val query = binding.etNavSearch.text?.toString()?.trim().orEmpty()
+        if (query.isEmpty()) return
+        // Hide soft keyboard so results are immediately visible
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(binding.etNavSearch.windowToken, 0)
+        }
+        binding.navResultsContainer.visibility = View.VISIBLE
+        binding.navResultsContainer.removeAllViews()
+        binding.navResultsContainer.addView(
+            TextView(this).apply {
+                text = "Searching \"$query\"..."
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_blue))
+                textSize = 12f
+                setPadding(6, 6, 6, 6)
+            }
+        )
+        lifecycleScope.launch {
+            val results = withContext(Dispatchers.IO) {
+                CarNavigationBus.searchPlaces(query, limit = 4)
+            }
+            binding.navResultsContainer.removeAllViews()
+            if (results.isEmpty()) {
+                binding.navResultsContainer.addView(
+                    TextView(this@MainActivity).apply {
+                        text = "No places found for \"$query\""
+                        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_red))
+                        textSize = 12f
+                        setPadding(6, 6, 6, 6)
+                    }
+                )
+                return@launch
+            }
+            for (place in results) {
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_pill_btn)
+                    setPadding(12, 8, 8, 8)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = 6 }
+                }
+                val dist = place.distanceKm?.let { String.format(Locale.US, " • %.1f km", it) }.orEmpty()
+                val infoCol = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(TextView(this@MainActivity).apply {
+                        text = "${place.name}$dist"
+                        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                        textSize = 13f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        maxLines = 1
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = place.subtitle
+                        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                        textSize = 11f
+                        maxLines = 1
+                    })
+                }
+                val btnPin = TextView(this@MainActivity).apply {
+                    text = "Show"
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_blue))
+                    textSize = 12f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setPadding(12, 10, 12, 10)
+                    isClickable = true
+                    setOnClickListener {
+                        CarNavigationBus.sendCommand(NavCommand.PreviewPlace(place.lat, place.lon, place.name))
+                        Toast.makeText(this@MainActivity, "Showing ${place.name} on 7090P", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val btnGo = TextView(this@MainActivity).apply {
+                    text = "Route →"
+                    setTextColor(0xFFFFFFFF.toInt())
+                    textSize = 12f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setBackgroundResource(R.drawable.bg_green_btn)
+                    setPadding(16, 10, 16, 10)
+                    isClickable = true
+                    setOnClickListener {
+                        CarNavigationBus.sendCommand(NavCommand.RouteTo(place.lat, place.lon, place.name))
+                        binding.navResultsContainer.visibility = View.GONE
+                        Toast.makeText(this@MainActivity, "Routing to ${place.name} on 7090P", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                row.setOnClickListener {
+                    CarNavigationBus.sendCommand(NavCommand.RouteTo(place.lat, place.lon, place.name))
+                    binding.navResultsContainer.visibility = View.GONE
+                    Toast.makeText(this@MainActivity, "Routing to ${place.name} on 7090P", Toast.LENGTH_SHORT).show()
+                }
+                row.addView(infoCol)
+                row.addView(btnPin)
+                row.addView(btnGo)
+                binding.navResultsContainer.addView(row)
+            }
+        }
     }
 
     private fun startBridgeFlow() {
@@ -196,18 +368,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val useDashboard = binding.cbDashboardMode.isChecked
-        if (useDashboard) {
-            BridgeLog.i("UI", "Starting bridge in Car Dashboard Presentation mode (1152x432)")
-            launchBridgeService(
-                resultCode = Activity.RESULT_CANCELED,
-                projectionData = null,
-                useDashboard = true
-            )
-        } else {
-            BridgeLog.i("UI", "Requesting MediaProjection consent for 1152x432 VirtualDisplay...")
-            val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjectionLauncher.launch(mpManager.createScreenCaptureIntent())
-        }
+        BridgeLog.i("UI", "Requesting MediaProjection consent (dashboard=$useDashboard, enables CarPlay Wi-Fi audio)...")
+        val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjectionLauncher.launch(mpManager.createScreenCaptureIntent())
     }
 
     private fun launchBridgeService(
@@ -216,6 +379,8 @@ class MainActivity : AppCompatActivity() {
         useDashboard: Boolean,
         localSelfTest: Boolean = false,
         useMfiEncryption: Boolean = false,
+        enableAudio: Boolean = true,
+        audioCipher: String = "none",
         useZeroKeyAes: Boolean = true,
         configFlags: Int? = null,
         frameFlags: Int = 0x00,
@@ -232,6 +397,8 @@ class MainActivity : AppCompatActivity() {
             putExtra(BridgeForegroundService.EXTRA_USE_DASHBOARD, useDashboard)
             putExtra(BridgeForegroundService.EXTRA_USE_AIRPLAY_FRAMING, binding.cbAirPlayFraming.isChecked)
             putExtra(BridgeForegroundService.EXTRA_USE_MFI_ENCRYPTION, useMfiEncryption)
+            putExtra(BridgeForegroundService.EXTRA_ENABLE_AUDIO, enableAudio)
+            putExtra(BridgeForegroundService.EXTRA_AUDIO_CIPHER, audioCipher)
             putExtra(BridgeForegroundService.EXTRA_USE_ZERO_KEY_AES, useZeroKeyAes)
             if (configFlags != null) putExtra(BridgeForegroundService.EXTRA_CONFIG_FLAGS, configFlags)
             putExtra(BridgeForegroundService.EXTRA_FRAME_FLAGS, frameFlags)
@@ -279,6 +446,38 @@ class MainActivity : AppCompatActivity() {
                                 if (active) R.color.accent_green else R.color.text_secondary
                             )
                         )
+                    }
+                }
+                launch {
+                    CarNavigationBus.activeRoute.collect { route ->
+                        if (route == null) {
+                            binding.tvPhoneNavStatus.text = "7090P Map: ${CarNavigationBus.navStatusText.value}"
+                        } else {
+                            val step = route.steps.getOrNull(route.currentStepIndex)
+                            binding.tvPhoneNavStatus.text = "${step?.arrow ?: "↱"} ${step?.instruction ?: route.destinationName} (${route.totalDurationMin}m • ETA ${route.etaText})"
+                        }
+                    }
+                }
+                launch {
+                    while (true) {
+                        val st = AudioRouteHelper.current(this@MainActivity)
+                        binding.tvAudioRoute.text = st.label
+                        binding.tvAudioRoute.setTextColor(
+                            ContextCompat.getColor(
+                                this@MainActivity,
+                                when (st.route) {
+                                    AudioRouteHelper.Route.HEAD_UNIT_BT -> R.color.accent_green
+                                    AudioRouteHelper.Route.OTHER_BT -> R.color.accent_amber
+                                    AudioRouteHelper.Route.PHONE -> R.color.accent_red
+                                }
+                            )
+                        )
+                        kotlinx.coroutines.delay(2_000L)
+                    }
+                }
+                launch {
+                    CarNavigationBus.mapStyle.collect { style ->
+                        binding.btnNavStyle.text = style.label
                     }
                 }
             }
@@ -344,6 +543,7 @@ class MainActivity : AppCompatActivity() {
             add(Manifest.permission.BLUETOOTH_SCAN)
         }
         add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
