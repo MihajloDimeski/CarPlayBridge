@@ -12,6 +12,9 @@ import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -31,6 +34,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -113,11 +117,24 @@ class CarDashboardPresentation(
 
     private var tvMiniMusicState: TextView? = null
     private var tvMiniVolume: TextView? = null
+    private var tvMiniSourceBadge: TextView? = null
     private var tvMiniTrackTitle: TextView? = null
     private var tvMiniTrackSub: TextView? = null
+    private var progressMiniMedia: ProgressBar? = null
+    private var btnMiniPlayPause: TextView? = null
+    private var btnMiniSpotify: TextView? = null
+    private var btnMiniYtMusic: TextView? = null
+    private var btnMiniYouTube: TextView? = null
+    private var btnMiniRadio: TextView? = null
     private var tvFullMusicBadge: TextView? = null
     private var tvFullMusicTitle: TextView? = null
     private var tvFullMusicSub: TextView? = null
+
+    private var lastMediaSource: String = "MEDIA"
+    private var ytLiveTitle: String? = null
+    private var ytLivePlaying: Boolean = false
+    private var ytLivePosSec: Int = 0
+    private var ytLiveDurSec: Int = 0
 
     private var tvDialNumber: TextView? = null
     private val dialedNumber = StringBuilder()
@@ -149,6 +166,7 @@ class CarDashboardPresentation(
                 tvClock?.text = timeFormat.format(Date())
                 val status = BridgeStateBus.status.value
                 tvStatus?.text = String.format(Locale.US, "%.0f fps", status.fps)
+                pollWebViewMediaState()
                 updateMusicUiState()
             }
             handler.postDelayed(this, 36L)
@@ -198,8 +216,15 @@ class CarDashboardPresentation(
 
         tvMiniMusicState = findViewById(R.id.tvMiniMusicState)
         tvMiniVolume = findViewById(R.id.tvMiniVolume)
+        tvMiniSourceBadge = findViewById(R.id.tvMiniSourceBadge)
         tvMiniTrackTitle = findViewById(R.id.tvMiniTrackTitle)
         tvMiniTrackSub = findViewById(R.id.tvMiniTrackSub)
+        progressMiniMedia = findViewById(R.id.progressMiniMedia)
+        btnMiniPlayPause = findViewById(R.id.btnMiniPlayPause)
+        btnMiniSpotify = findViewById(R.id.btnMiniSpotify)
+        btnMiniYtMusic = findViewById(R.id.btnMiniYtMusic)
+        btnMiniYouTube = findViewById(R.id.btnMiniYouTube)
+        btnMiniRadio = findViewById(R.id.btnMiniRadio)
         tvFullMusicBadge = findViewById(R.id.tvFullMusicBadge)
         tvFullMusicTitle = findViewById(R.id.tvFullMusicTitle)
         tvFullMusicSub = findViewById(R.id.tvFullMusicSub)
@@ -446,6 +471,7 @@ class CarDashboardPresentation(
     private fun openYouTubeUrl(url: String, isMusic: Boolean, label: String) {
         stopRadio()
         ytCurrentIsMusic = isMusic
+        lastMediaSource = if (isMusic) "YTMUSIC" else "YOUTUBE"
         selectTab(DashboardTab.YOUTUBE)
         btnYtModeVideo?.setBackgroundResource(if (!isMusic) R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
         btnYtModeMusic?.setBackgroundResource(if (isMusic) R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
@@ -550,9 +576,6 @@ class CarDashboardPresentation(
         }
         findViewById<View>(R.id.btnMapClearRoute)?.setOnClickListener {
             carMapView?.clearRoute()
-        }
-        findViewById<View>(R.id.btnQuickGMaps)?.setOnClickListener {
-            openYouTubeUrl("https://m.youtube.com", isMusic = false, label = "YouTube")
         }
     }
 
@@ -728,26 +751,67 @@ class CarDashboardPresentation(
     }
 
     private fun setupMusicControls() {
+        val useWebViewControls = {
+            ytWebView != null && (ytLivePlaying || (lastMediaSource == "YOUTUBE" || lastMediaSource == "YTMUSIC")) && !audioManager.isMusicActive
+        }
         val playPauseAction = View.OnClickListener {
-            if (radioPlayer != null) {
-                toggleRadioPlayPause()
-            } else {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            when {
+                radioPlayer != null -> toggleRadioPlayPause()
+                useWebViewControls() || ytLivePlaying -> {
+                    ytWebView?.evaluateJavascript(
+                        "(function(){var v=document.querySelector('video');if(v){if(v.paused)v.play();else v.pause();}})()",
+                        null
+                    )
+                }
+                else -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             }
-            handler.postDelayed({ updateMusicUiState() }, 200L)
+            handler.postDelayed({
+                pollWebViewMediaState()
+                updateMusicUiState()
+            }, 220L)
         }
         val prevAction = View.OnClickListener {
-            if (radioPlayer != null) {
-                playRadioStation("Groove Salad • Chill", "https://ice2.somafm.com/groovesalad-128-mp3")
-            } else {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            when {
+                radioPlayer != null -> playRadioStation("Groove Salad • Chill", "https://ice2.somafm.com/groovesalad-128-mp3")
+                useWebViewControls() || ytLivePlaying -> {
+                    ytWebView?.evaluateJavascript(
+                        "(function(){var b=document.querySelector('.ytp-prev-button,[aria-label*=\"Previous\"]');if(b)b.click();else{var v=document.querySelector('video');if(v)v.currentTime=0;}})()",
+                        null
+                    )
+                }
+                else -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             }
         }
         val nextAction = View.OnClickListener {
-            if (radioPlayer != null) {
-                playRadioStation("Beat Blender • House", "https://ice2.somafm.com/beatblender-128-mp3")
+            when {
+                radioPlayer != null -> playRadioStation("Beat Blender • House", "https://ice2.somafm.com/beatblender-128-mp3")
+                useWebViewControls() || ytLivePlaying -> {
+                    ytWebView?.evaluateJavascript(
+                        "(function(){var b=document.querySelector('.ytp-next-button,[aria-label*=\"Next\"]');if(b)b.click();})()",
+                        null
+                    )
+                }
+                else -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            }
+        }
+        val rewindAction = View.OnClickListener {
+            if (useWebViewControls() || ytLivePlaying) {
+                ytWebView?.evaluateJavascript(
+                    "(function(){var v=document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime-10);})()",
+                    null
+                )
             } else {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_REWIND)
+            }
+        }
+        val forwardAction = View.OnClickListener {
+            if (useWebViewControls() || ytLivePlaying) {
+                ytWebView?.evaluateJavascript(
+                    "(function(){var v=document.querySelector('video');if(v)v.currentTime+=10;})()",
+                    null
+                )
+            } else {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
             }
         }
         val volDownAction = View.OnClickListener {
@@ -760,19 +824,41 @@ class CarDashboardPresentation(
         }
         val spotifyAction = View.OnClickListener {
             stopRadio()
+            lastMediaSource = "SPOTIFY"
             launchAppOrUri("com.spotify.music", Uri.parse("spotify:"))
-            handler.postDelayed({ sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 1_200L)
+            handler.postDelayed({
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                updateMusicUiState()
+            }, 1_200L)
         }
         val ytMusicAction = View.OnClickListener {
+            lastMediaSource = "YTMUSIC"
             openYouTubeUrl("https://music.youtube.com", isMusic = true, label = "YT Music")
+        }
+        val ytVideoAction = View.OnClickListener {
+            lastMediaSource = "YOUTUBE"
+            openYouTubeUrl("https://m.youtube.com", isMusic = false, label = "YouTube")
+        }
+        val radioToggleAction = View.OnClickListener {
+            lastMediaSource = "RADIO"
+            if (isRadioPlaying) {
+                stopRadio()
+            } else {
+                playRadioStation("Groove Salad • Ambient Chill", "https://ice2.somafm.com/groovesalad-128-mp3")
+            }
         }
 
         findViewById<View>(R.id.btnMiniPlayPause)?.setOnClickListener(playPauseAction)
         findViewById<View>(R.id.btnMiniPrev)?.setOnClickListener(prevAction)
         findViewById<View>(R.id.btnMiniNext)?.setOnClickListener(nextAction)
+        findViewById<View>(R.id.btnMiniRewind)?.setOnClickListener(rewindAction)
+        findViewById<View>(R.id.btnMiniForward)?.setOnClickListener(forwardAction)
         findViewById<View>(R.id.btnMiniVolDown)?.setOnClickListener(volDownAction)
         findViewById<View>(R.id.btnMiniVolUp)?.setOnClickListener(volUpAction)
         findViewById<View>(R.id.btnMiniSpotify)?.setOnClickListener(spotifyAction)
+        findViewById<View>(R.id.btnMiniYtMusic)?.setOnClickListener(ytMusicAction)
+        findViewById<View>(R.id.btnMiniYouTube)?.setOnClickListener(ytVideoAction)
+        findViewById<View>(R.id.btnMiniRadio)?.setOnClickListener(radioToggleAction)
 
         findViewById<View>(R.id.btnFullPlayPause)?.setOnClickListener(playPauseAction)
         findViewById<View>(R.id.btnFullPrev)?.setOnClickListener(prevAction)
@@ -782,20 +868,16 @@ class CarDashboardPresentation(
         findViewById<View>(R.id.btnFullSpotify)?.setOnClickListener(spotifyAction)
         findViewById<View>(R.id.btnFullYtMusic)?.setOnClickListener(ytMusicAction)
 
-        findViewById<View>(R.id.btnQuickRadio)?.setOnClickListener {
-            if (isRadioPlaying) {
-                stopRadio()
-            } else {
-                playRadioStation("Groove Salad • Ambient Chill", "https://ice2.somafm.com/groovesalad-128-mp3")
-            }
-        }
         findViewById<View>(R.id.btnRadioChill)?.setOnClickListener {
+            lastMediaSource = "RADIO"
             playRadioStation("Groove Salad • Ambient Chill", "https://ice2.somafm.com/groovesalad-128-mp3")
         }
         findViewById<View>(R.id.btnRadioBeats)?.setOnClickListener {
+            lastMediaSource = "RADIO"
             playRadioStation("Beat Blender • Deep House", "https://ice2.somafm.com/beatblender-128-mp3")
         }
         findViewById<View>(R.id.btnRadioSynth)?.setOnClickListener {
+            lastMediaSource = "RADIO"
             playRadioStation("Vaporwaves • Night Drive", "https://ice2.somafm.com/vaporwaves-128-mp3")
         }
         findViewById<View>(R.id.btnRadioStop)?.setOnClickListener {
@@ -915,36 +997,140 @@ class CarDashboardPresentation(
         updateMusicUiState()
     }
 
+    private fun pollWebViewMediaState() {
+        val wv = ytWebView ?: return
+        runCatching {
+            wv.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');var t=(document.title||'').replace(/\\s*-\\s*YouTube(\\s*Music)?$/i,'').trim();return JSON.stringify({t:t,p:v?!v.paused:false,c:v?Math.floor(v.currentTime||0):0,d:v&&isFinite(v.duration)?Math.floor(v.duration||0):0});})()"
+            ) { raw ->
+                if (raw == null || raw == "null") return@evaluateJavascript
+                val unquoted = org.json.JSONTokener(raw).nextValue() as? String ?: return@evaluateJavascript
+                val obj = org.json.JSONObject(unquoted)
+                val title = obj.optString("t", "").trim()
+                ytLiveTitle = title.ifBlank { null }
+                ytLivePlaying = obj.optBoolean("p", false)
+                ytLivePosSec = obj.optInt("c", 0)
+                ytLiveDurSec = obj.optInt("d", 0)
+            }
+        }
+    }
+
+    private fun readActiveMediaSession(): Triple<String, String, Boolean>? {
+        return runCatching {
+            val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
+            val controllers: List<MediaController> = msm.getActiveSessions(null)
+            val active = controllers.firstOrNull {
+                it.playbackState?.state == PlaybackState.STATE_PLAYING
+            } ?: controllers.firstOrNull() ?: return null
+            val meta = active.metadata
+            val title = meta?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: return null
+            val artist = meta.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+            val pkg = active.packageName.lowercase(Locale.US)
+            val src = when {
+                pkg.contains("spotify") -> "SPOTIFY"
+                pkg.contains("youtube.music") -> "YTMUSIC"
+                pkg.contains("youtube") -> "YOUTUBE"
+                else -> pkg.substringAfterLast('.').uppercase(Locale.US)
+            }
+            val playing = active.playbackState?.state == PlaybackState.STATE_PLAYING
+            Triple(src, if (artist.isNotBlank()) "$title — $artist" else title, playing)
+        }.getOrNull()
+    }
+
+    private fun formatTimeMmSs(sec: Int): String {
+        val m = (sec / 60).coerceAtLeast(0)
+        val s = (sec % 60).coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", m, s)
+    }
+
     private fun updateMusicUiState() {
         val vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val volPct = (vol * 100) / maxVol
-        val playing = isRadioPlaying || audioManager.isMusicActive
+        val sessionInfo = readActiveMediaSession()
+        val playing = isRadioPlaying || ytLivePlaying || (sessionInfo?.third == true) || audioManager.isMusicActive
 
-        val stateLabel = if (playing) "● PLAYING" else "AUDIO READY"
+        val stateLabel = when {
+            playing -> "● PLAYING"
+            activeRadioStation != null || ytLiveTitle != null -> "⏸ PAUSED"
+            else -> "AUDIO READY"
+        }
         tvMiniMusicState?.text = stateLabel
         tvMiniMusicState?.setTextColor(if (playing) 0xFF4ADE80.toInt() else 0xFF94A3B8.toInt())
-        val route = AudioRouteHelper.current(context)
-        val routeShort = when (route.route) {
-            AudioRouteHelper.Route.HEAD_UNIT_BT -> "Car BT"
-            AudioRouteHelper.Route.OTHER_BT -> "Other BT"
-            AudioRouteHelper.Route.PHONE -> "Phone spkr"
-        }
-        tvMiniVolume?.text = "Vol $volPct% \u2022 $routeShort"
-        tvFullMusicBadge?.text = "$stateLabel \u2022 VOL $volPct% \u2022 ${route.label}"
 
-        if (activeRadioStation != null) {
-            tvMiniTrackTitle?.text = activeRadioStation
-            tvFullMusicTitle?.text = activeRadioStation
-            val sub = if (isRadioPlaying) "Streaming Live Car Radio" else "Paused • Tap Play to resume"
-            tvMiniTrackSub?.text = sub
-            tvFullMusicSub?.text = sub
-        } else {
-            tvMiniTrackTitle?.text = if (playing) "Phone Audio Playing" else "Phone Media / Car Radio"
-            tvFullMusicTitle?.text = if (playing) "Phone Audio Playing" else "Phone Media / Car Radio"
-            val sub = if (playing) "Use ⏮  ▶/⏸  ⏭ to control playback" else "Tap Spotify, YT Music, or Live Radio"
-            tvMiniTrackSub?.text = sub
-            tvFullMusicSub?.text = sub
+        btnMiniPlayPause?.text = if (playing) "⏸" else "▶"
+        btnMiniPlayPause?.setBackgroundResource(if (playing) R.drawable.bg_dock_btn_active else R.drawable.bg_green_btn)
+
+        val routeShort = if (CarPlayAudioStreamer.isAudioPortOpen) "Car AAC" else "Phone"
+        tvMiniVolume?.text = "Vol $volPct% • $routeShort"
+        tvFullMusicBadge?.text = "$stateLabel • VOL $volPct% • $routeShort"
+
+        val activeSrc = when {
+            activeRadioStation != null -> "RADIO"
+            sessionInfo != null -> sessionInfo.first
+            ytLivePlaying || (ytLiveTitle != null && lastMediaSource in listOf("YOUTUBE", "YTMUSIC")) -> lastMediaSource
+            playing && lastMediaSource != "MEDIA" -> lastMediaSource
+            playing -> "MEDIA"
+            else -> lastMediaSource
+        }
+
+        val badgeText = when (activeSrc) {
+            "SPOTIFY" -> "SPOTIFY"
+            "YTMUSIC" -> "YT MUSIC"
+            "YOUTUBE" -> "YOUTUBE"
+            "RADIO" -> "CAR RADIO"
+            else -> "PHONE MEDIA"
+        }
+        val badgeColor = when (activeSrc) {
+            "SPOTIFY" -> 0xFF4ADE80.toInt()
+            "YTMUSIC", "YOUTUBE" -> 0xFFF87171.toInt()
+            "RADIO" -> 0xFF38BDF8.toInt()
+            else -> 0xFFCBD5E1.toInt()
+        }
+        tvMiniSourceBadge?.text = badgeText
+        tvMiniSourceBadge?.setTextColor(badgeColor)
+
+        btnMiniSpotify?.setBackgroundResource(if (activeSrc == "SPOTIFY") R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
+        btnMiniYtMusic?.setBackgroundResource(if (activeSrc == "YTMUSIC") R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
+        btnMiniYouTube?.setBackgroundResource(if (activeSrc == "YOUTUBE") R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
+        btnMiniRadio?.setBackgroundResource(if (activeSrc == "RADIO") R.drawable.bg_dock_btn_active else R.drawable.bg_pill_btn)
+
+        when {
+            activeRadioStation != null -> {
+                tvMiniTrackTitle?.text = activeRadioStation
+                tvFullMusicTitle?.text = activeRadioStation
+                val sub = if (isRadioPlaying) "Streaming Live Car Radio" else "Paused • Tap ▶ to resume"
+                tvMiniTrackSub?.text = sub
+                tvFullMusicSub?.text = sub
+                progressMiniMedia?.isIndeterminate = isRadioPlaying
+                if (!isRadioPlaying) progressMiniMedia?.progress = 0
+            }
+            sessionInfo != null -> {
+                tvMiniTrackTitle?.text = sessionInfo.second
+                tvFullMusicTitle?.text = sessionInfo.second
+                val sub = if (sessionInfo.third) "Playing via CarPlay AAC" else "Paused • Tap ▶ to resume"
+                tvMiniTrackSub?.text = sub
+                tvFullMusicSub?.text = sub
+                progressMiniMedia?.isIndeterminate = sessionInfo.third
+            }
+            ytLiveTitle != null && activeSrc in listOf("YOUTUBE", "YTMUSIC") -> {
+                tvMiniTrackTitle?.text = ytLiveTitle
+                tvFullMusicTitle?.text = ytLiveTitle
+                val timeStr = if (ytLiveDurSec > 0) "${formatTimeMmSs(ytLivePosSec)} / ${formatTimeMmSs(ytLiveDurSec)}" else if (ytLivePlaying) "Playing" else "Paused"
+                tvMiniTrackSub?.text = "$timeStr • CarPlay AAC"
+                tvFullMusicSub?.text = "$timeStr • CarPlay AAC"
+                progressMiniMedia?.isIndeterminate = false
+                progressMiniMedia?.progress = if (ytLiveDurSec > 0) ((ytLivePosSec * 100) / ytLiveDurSec).coerceIn(0, 100) else 0
+            }
+            else -> {
+                tvMiniTrackTitle?.text = if (playing) "$badgeText Playing" else "Ready for Media"
+                tvFullMusicTitle?.text = if (playing) "$badgeText Playing" else "Phone Media / Car Radio"
+                val sub = if (playing) "⏮  ▶/⏸  ⏭  •  -10s / +10s" else "Tap Spotify, YTM, YT, or Radio"
+                tvMiniTrackSub?.text = sub
+                tvFullMusicSub?.text = sub
+                progressMiniMedia?.isIndeterminate = playing
+                if (!playing) progressMiniMedia?.progress = 0
+            }
         }
     }
 
